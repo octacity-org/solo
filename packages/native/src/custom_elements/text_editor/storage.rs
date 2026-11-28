@@ -102,6 +102,25 @@ impl TextStorage {
         utf8_offset
     }
 
+    /// `offset_from_utf16` for each of `offsets`, which must ascend, in one
+    /// pass over the text.
+    pub fn offsets_from_utf16(&self, offsets: &[usize]) -> Vec<usize> {
+        debug_assert!(offsets.windows(2).all(|pair| pair[0] <= pair[1]));
+        let mut chars = self.text.chars();
+        let (mut utf8_offset, mut utf16_count) = (0, 0);
+        offsets
+            .iter()
+            .map(|&offset| {
+                while utf16_count < offset {
+                    let Some(character) = chars.next() else { break };
+                    utf16_count += character.len_utf16();
+                    utf8_offset += character.len_utf8();
+                }
+                utf8_offset
+            })
+            .collect()
+    }
+
     /// The one edit that turns this text into `text`: everything between the
     /// longest common prefix and suffix. `None` when they are equal.
     pub fn diff(&self, text: &str) -> Option<Edit> {
@@ -167,6 +186,15 @@ mod tests {
         assert_eq!(storage.offset_from_utf16(3), "é🙂".len());
         assert_eq!(storage.offset_from_utf16(2), "é🙂".len(), "inside a pair");
         assert_eq!(storage.offset_from_utf16(99), storage.len());
+    }
+
+    #[test]
+    fn utf16_offsets_convert_in_one_pass() {
+        let storage = TextStorage::new("é🙂x".into());
+        let offsets = [0, 1, 2, 3, 4, 9];
+        let one_by_one: Vec<_> = offsets.iter().map(|&o| storage.offset_from_utf16(o)).collect();
+        assert_eq!(storage.offsets_from_utf16(&offsets), one_by_one);
+        assert_eq!(one_by_one, [0, 2, 6, 6, 7, 7]);
     }
 
     #[test]

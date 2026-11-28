@@ -1823,20 +1823,9 @@ impl TestSoloRenderer {
         self.with_clock(move |clock| clock.set_ms(now_ms))
     }
 
-    /// Move the automation clock forward, and GPUI's own timers (debounces,
-    /// caret blink) with it: the test dispatcher's clock only moves when told.
     #[napi]
     pub fn clock_fast_forward(&self, delta_ms: f64) -> Result<f64> {
-        let now_ms = self.with_clock(move |clock| clock.fast_forward_ms(delta_ms))?;
-        if delta_ms > 0.0 {
-            with_test_state(|cx, _window, _view| {
-                cx.background_executor
-                    .advance_clock(std::time::Duration::from_secs_f64(delta_ms / 1000.0));
-                cx.run_until_parked();
-                Ok(())
-            })?;
-        }
-        Ok(now_ms)
+        self.with_clock(move |clock| clock.fast_forward_ms(delta_ms))
     }
 
     #[napi]

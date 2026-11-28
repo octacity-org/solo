@@ -15,9 +15,12 @@ function QueryEditor() {
     <textarea
       ref={(controller) => (editor = controller)}
       value={query()}
-      language="sql"
       minRows={6}
-      onChange={(event) => setQuery(event.value!)}
+      onChange={(event) => {
+        setQuery(event.value!)
+        // highlightSql: the app's own highlighter. See "Highlighting".
+        editor.setHighlights(event.revision!, highlightSql(event.value!))
+      }}
       onSelectionChange={(event) => showCaret(event.selections![0])}
       style={{ flexGrow: 1, minHeight: 0 }}
     />
@@ -65,6 +68,11 @@ interface TextareaController {
     edits: TextEdit[],
     options?: { selections?: TextSelection[]; undoable?: boolean },
   ): ApplyEditsResult
+  setHighlights(
+    revision: number,
+    highlights: TextHighlight[],
+    options?: { range?: { start: number; end: number } },
+  ): SetHighlightsResult
 }
 ```
 
@@ -119,28 +127,43 @@ Writing back the `value` a `change` event carried is recognised as an echo
 and changes nothing, so the usual controlled pattern
 (`onChange={(event) => setValue(event.value!)}`) adds no revisions.
 
-## Syntax highlighting
+## Highlighting
 
-`language` highlights the text with a Tree-sitter grammar, for example
-`language="sql"`. Highlighting runs off the main thread once typing pauses
-for about 30 ms. Until a fresh result arrives, lines an edit did not touch
-keep their colours and edited lines draw plain.
+The editor paints highlights the app gives it, and does not parse the text
+itself. Use whatever fits the app: a hand-written tokenizer, Tree-sitter
+through `web-tree-sitter`, Shiki, Lezer or a language server.
 
-The grammar must be built into `@solo/native`; SQL is the `syntax-sql`
-feature, which `syntax-all` leaves out because of its size (about 13 MB).
-Without it the text stays plain. The colours come from the
-`theme` prop's `syntax` palette, as in `code` blocks:
-
-```tsx
-<textarea language="sql" theme={{ syntax: { keyword: "#c678dd", string: "#98c379" } }} />
+```ts
+editor.setHighlights(revision, [
+  { start: 0, end: 6, token: "keyword" },
+  { start: 14, end: 17, token: "string" },
+])
 ```
+
+- Each highlight paints `start..end` in the colour the `theme` prop's
+  `syntax` palette gives its `token`, such as `keyword`, `string`, `number`
+  or `comment`. Highlights must not overlap.
+- A call replaces every highlight. With `range`, it replaces only those
+  inside the range, keeping the parts of any that cross its edges, so an
+  incremental highlighter sends only the lines it re-highlighted. Every one
+  of `highlights` must lie inside `range`.
+- Highlights made against an older `revision` are moved past the edits since,
+  as if they had been set then; a revision the editor no longer remembers is
+  rejected with `expired`, like `applyEdits`.
+- Edits move highlights as they move text: text typed inside a highlight
+  joins it, text typed at its edges stays plain, and deleted text takes its
+  part of the highlight with it. So typing does not flash colours off while
+  the app computes the next highlights.
+
+Malformed highlights (an unknown token, overlaps, one outside `range` or past
+the end of the text) throw.
 
 ## Current boundaries
 
 - One selection. The API takes and returns arrays so that multiple
   selections can land without a breaking change; for now only the last
   (primary) selection is kept.
-- The text is one string, rehighlighted in full after each pause, and every
-  line is laid out. Very large documents are not yet efficient.
+- The text is one string and every line is laid out. Very large documents
+  are not yet efficient.
 - `change` events still carry the whole `value`, which costs a copy of the
   text per keystroke on large documents.

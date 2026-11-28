@@ -148,6 +148,15 @@ impl RevisionLog {
             .flat_map(|entry| entry.changes.iter().copied()))
     }
 
+    /// Move an offset from `revision` to the current revision. It never
+    /// conflicts: an offset inside replaced text snaps to its start.
+    pub fn rebase_offset(&self, mut offset: usize, revision: u64, bias: Bias) -> Result<usize, RebaseError> {
+        for change in self.changes_since(revision)? {
+            offset = rebase_offset(offset, change, bias);
+        }
+        Ok(offset)
+    }
+
     /// Move a range from `revision` to the current revision.
     pub fn rebase_range(
         &self,
@@ -181,6 +190,23 @@ mod tests {
         assert_eq!(rebase_offset(5, replace, Bias::After), 2);
         assert_eq!(rebase_offset(0, replace, Bias::After), 0);
         assert_eq!(rebase_offset(3, replace, Bias::After), 0, "inside snaps to start");
+    }
+
+    #[test]
+    fn log_moves_offsets_and_expires_with_its_entries() {
+        let mut log = RevisionLog::new();
+        log.push(vec![change(0, 0, 3)]);
+        log.push(vec![change(5, 2, 0)]);
+        assert_eq!(log.rebase_offset(4, 0, Bias::After), Ok(5));
+        assert_eq!(log.rebase_offset(0, 0, Bias::Before), Ok(0));
+        assert_eq!(log.rebase_offset(0, 0, Bias::After), Ok(3));
+        assert_eq!(log.rebase_offset(6, 1, Bias::After), Ok(5), "inside a deletion");
+        assert_eq!(log.rebase_offset(6, 2, Bias::After), Ok(6));
+        assert_eq!(log.rebase_offset(0, 3, Bias::After), Err(RebaseError::Expired));
+        for _ in 0..LOG_LIMIT {
+            log.push(vec![change(0, 0, 1)]);
+        }
+        assert_eq!(log.rebase_offset(0, 0, Bias::After), Err(RebaseError::Expired));
     }
 
     #[test]

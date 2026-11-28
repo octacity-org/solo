@@ -16,14 +16,14 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::text_editor::revision::{RebaseError, RevisionLog};
+use super::text_editor::revision::{rebase_offset, Bias, Change, RebaseError, RevisionLog};
 use super::text_editor::storage::{Edit, TextStorage};
 use super::text_editor::undo::{EditKind, Transaction, UndoHistory};
 use super::text_editor::Selection;
 use super::{CustomCallContext, CustomElement, CustomElementFactory, CustomRenderContext};
 use crate::element_tree::{TextCaretPayload, TextEditPayload, TextSelectionPayload};
 use crate::renderer::{emit_event_full, EventCallback};
-use crate::syntax::{HighlightRequest, HighlightSpan};
+use crate::syntax::{HighlightKind, HighlightSpan};
 use crate::text::runs::runs_for_spans;
 use crate::theme::{SyntaxPalette, Theme};
 
@@ -70,8 +70,6 @@ actions!(
 const INPUT_KEY_CONTEXT: &str = "SoloInput";
 const TEXTAREA_KEY_CONTEXT: &str = "SoloTextarea";
 const CARET_BLINK_MS: u64 = 500;
-/// How long typing must pause before the text is parsed for highlighting.
-const HIGHLIGHT_DEBOUNCE_MS: u64 = 30;
 
 fn caret_visible(ms_since_activity: u64) -> bool {
     (ms_since_activity / CARET_BLINK_MS) % 2 == 0
@@ -90,27 +88,48 @@ fn utf16_offset_to_utf8(text: &str, offset: usize) -> usize {
     utf8_offset
 }
 
-/// Move the line spans of `lines` to where `edit` puts their lines, given
-/// the `text` before it. Lines the edit touches lose their spans.
-fn shift_line_spans(lines: &mut Vec<Vec<HighlightSpan>>, text: &str, edit: &Edit) {
-    if lines.is_empty() {
-        return;
-    }
-    let first = text[..edit.range.start].matches('\n').count();
-    let last = first + text[edit.range.clone()].matches('\n').count();
-    let end = (last + 1).min(lines.len());
-    let added = edit.text.matches('\n').count();
-    lines.splice(
-        first.min(end)..end,
-        std::iter::repeat_with(Vec::new).take(added + 1),
-    );
+/// Move a highlight `range` across `change`, as text attributes move: text
+/// inserted inside it joins it, text inserted at either edge stays outside,
+/// and replaced text is cut out.
+fn rebase_highlight(range: Range<usize>, rebase: impl Fn(usize, Bias) -> usize) -> Range<usize> {
+    rebase(range.start, Bias::After)..rebase(range.end, Bias::Before)
 }
 
-/// The runs for an editor's `text`: each source line coloured by its spans
-/// in `highlight`, then the IME composition in `marked` underlined on top.
+/// Move `spans` across `change`, dropping the ones it removed entirely.
+fn map_highlights(spans: &mut Vec<HighlightSpan>, change: Change) {
+    spans.retain_mut(|span| {
+        span.range = rebase_highlight(span.range.clone(), |offset, bias| {
+            rebase_offset(offset, change, bias)
+        });
+        !span.range.is_empty()
+    });
+}
+
+/// Remove `range` from `spans`, keeping the parts of each span outside it.
+fn clear_highlights(spans: &mut Vec<HighlightSpan>, range: Range<usize>) {
+    let mut kept = Vec::with_capacity(spans.len() + 1);
+    for span in spans.drain(..) {
+        if span.range.end <= range.start || span.range.start >= range.end {
+            kept.push(span);
+            continue;
+        }
+        for piece in [span.range.start..range.start, range.end..span.range.end] {
+            if !piece.is_empty() {
+                kept.push(HighlightSpan {
+                    range: piece,
+                    kind: span.kind,
+                });
+            }
+        }
+    }
+    *spans = kept;
+}
+
+/// The runs for an editor's `text`, coloured by the byte ranges in
+/// `highlight`, with the IME composition in `marked` underlined on top.
 fn editor_runs(
     text: &str,
-    highlight: &[Vec<HighlightSpan>],
+    highlight: &[HighlightSpan],
     palette: &SyntaxPalette,
     font: &gpui::Font,
     color: gpui::Hsla,
@@ -124,23 +143,15 @@ fn editor_runs(
         underline: None,
         strikethrough: None,
     };
-    let mut runs = Vec::new();
-    if highlight.is_empty() {
-        runs.push(plain(text.len()));
+    let runs = if highlight.is_empty() {
+        vec![plain(text.len())]
     } else {
-        for (index, line) in text.split('\n').enumerate() {
-            if index > 0 {
-                runs.push(plain(1));
-            }
-            let spans: Vec<_> = highlight
-                .get(index)
-                .into_iter()
-                .flatten()
-                .map(|span| (span.range.clone(), palette.color(span.kind)))
-                .collect();
-            runs.extend(runs_for_spans(line, &spans, font, color));
-        }
-    }
+        let spans: Vec<_> = highlight
+            .iter()
+            .map(|span| (span.range.clone(), palette.color(span.kind)))
+            .collect();
+        runs_for_spans(text, &spans, font, color)
+    };
     let Some(marked) = marked else {
         return runs;
     };
@@ -281,8 +292,6 @@ struct TextEditorElement {
     max_rows: usize,
     last_prop_value: Option<String>,
     theme: Theme,
-    /// `language` prop: a syntax alias such as `sql`.
-    language: Option<String>,
     state: Option<Entity<TextEditorState>>,
 }
 
@@ -297,7 +306,6 @@ impl TextEditorElement {
             max_rows: if multiline { 10 } else { 1 },
             last_prop_value: None,
             theme: Theme::dark(),
-            language: None,
             state: None,
         }
     }
@@ -368,10 +376,8 @@ impl TextEditorElement {
                     caret_color,
                     blink_anchor: cx.background_executor().now(),
                     blink_task: None,
-                    language: None,
                     syntax_palette,
                     highlight: Vec::new(),
-                    highlight_task: None,
                     echoes: VecDeque::new(),
                     reported_selection: Selection::caret(cursor),
                 })
@@ -395,16 +401,6 @@ impl TextEditorElement {
                 cx.notify();
             }
             state.syntax_palette = self.theme.syntax.clone();
-            let language = self
-                .language
-                .clone()
-                .filter(|name| crate::syntax::language_for_alias(name).is_some());
-            if state.language != language {
-                state.language = language;
-                state.highlight.clear();
-                state.schedule_highlight(cx);
-                cx.notify();
-            }
             if prop_changed {
                 state.sync_prop_value(self.value.clone(), cx);
             }
@@ -469,7 +465,6 @@ impl CustomElement for TextEditorElement {
                     as usize
             }
             "theme" => self.theme = Theme::from_prop(Some(&value)),
-            "language" => self.language = value.as_str().map(str::to_string),
             _ => {}
         }
     }
@@ -482,7 +477,6 @@ impl CustomElement for TextEditorElement {
             "minRows",
             "maxRows",
             "theme",
-            "language",
         ]
     }
 
@@ -493,7 +487,6 @@ impl CustomElement for TextEditorElement {
             "readOnly" => Some(self.read_only.into()),
             "minRows" => Some(self.min_rows.into()),
             "maxRows" => Some(self.max_rows.into()),
-            "language" => self.language.clone().map(Into::into),
             _ => None,
         }
     }
@@ -604,6 +597,27 @@ struct ApplyEditsArgs {
     undoable: bool,
 }
 
+/// A highlight from JS: a theme token over `start..end`, in UTF-16 offsets.
+#[derive(serde::Deserialize)]
+struct HighlightArg {
+    start: usize,
+    end: usize,
+    token: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RangeArg {
+    start: usize,
+    end: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct SetHighlightsArgs {
+    revision: u64,
+    highlights: Vec<HighlightArg>,
+    range: Option<RangeArg>,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -646,13 +660,10 @@ struct TextEditorState {
     caret_color: gpui::Hsla,
     blink_anchor: Instant,
     blink_task: Option<Task<()>>,
-    /// The syntax to highlight, as a known alias. `None` paints plain text.
-    language: Option<String>,
     syntax_palette: SyntaxPalette,
-    /// Highlight spans per source line, relative to the line. Lines edited
-    /// since the last parse hold none until the next parse lands.
-    highlight: Vec<Vec<HighlightSpan>>,
-    highlight_task: Option<Task<()>>,
+    /// The app's highlights (`setHighlights`), as sorted, non-overlapping
+    /// byte ranges of the text. Edits move them.
+    highlight: Vec<HighlightSpan>,
     /// The texts recent `change` events reported, oldest first. A controlled
     /// `value` that matches one is that event coming back, not a new value.
     echoes: VecDeque<Echo>,
@@ -663,46 +674,6 @@ struct TextEditorState {
 impl TextEditorState {
     fn reset_blink(&mut self, cx: &Context<Self>) {
         self.blink_anchor = cx.background_executor().now();
-    }
-
-    /// Parse the text once typing pauses, off the main thread. The result is
-    /// stamped with the revision it parsed and dropped if the text moved on;
-    /// a newer edit has scheduled its own parse by then.
-    fn schedule_highlight(&mut self, cx: &mut Context<Self>) {
-        let Some(language) = self.language.clone() else {
-            self.highlight_task = None;
-            return;
-        };
-        // Replacing the task drops, and so cancels, the previous one.
-        self.highlight_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(HIGHLIGHT_DEBOUNCE_MS))
-                .await;
-            let Ok((source, revision)) = this.update(cx, |state, _| {
-                (state.content.as_str().to_string(), state.revisions.revision())
-            }) else {
-                return;
-            };
-            let lines = cx
-                .background_executor()
-                .spawn(async move {
-                    crate::syntax::highlight(HighlightRequest {
-                        source: &source,
-                        path: None,
-                        fence_tag: Some(&language),
-                    })
-                    .map(|document| document.lines)
-                    .unwrap_or_default()
-                })
-                .await;
-            this.update(cx, |state, cx| {
-                if state.revisions.revision() == revision {
-                    state.highlight = lines;
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
     }
 
     fn caret_shown(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
@@ -753,12 +724,11 @@ impl TextEditorState {
                 });
             }
             changes.push(change);
-            shift_line_spans(&mut self.highlight, self.content.as_str(), edit);
+            map_highlights(&mut self.highlight, edit.change());
             inverse.push(self.content.apply(edit));
         }
         inverse.reverse();
         self.revisions.push(changes);
-        self.schedule_highlight(cx);
         if matches!(origin, EditOrigin::User | EditOrigin::Undo | EditOrigin::Redo) {
             self.follow_cursor = true;
         }
@@ -909,6 +879,10 @@ impl TextEditorState {
                 let args: ApplyEditsArgs = parse_args(method, args)?;
                 self.apply_edits_from_js(args, cx)
             }
+            "setHighlights" => {
+                let args: SetHighlightsArgs = parse_args(method, args)?;
+                self.set_highlights_from_js(args, cx)
+            }
             _ => Err(format!("<{}> has no method {method:?}", self.element_type())),
         }
     }
@@ -1015,6 +989,103 @@ impl TextEditorState {
             self.history.break_group();
             cx.notify();
         }
+        Ok(serde_json::json!({ "applied": true, "revision": self.revisions.revision() }))
+    }
+
+    /// `setHighlights`: replace the highlights inside `range` (all of them
+    /// without one) with `highlights`, both made against `revision` and moved
+    /// past the edits since, as if they had been set then.
+    fn set_highlights_from_js(
+        &mut self,
+        args: SetHighlightsArgs,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let mut spans = Vec::with_capacity(args.highlights.len());
+        for highlight in &args.highlights {
+            if highlight.start > highlight.end {
+                return Err(format!(
+                    "setHighlights: highlight {}..{} ends before it starts",
+                    highlight.start, highlight.end
+                ));
+            }
+            let kind = HighlightKind::from_token(&highlight.token).ok_or_else(|| {
+                format!("setHighlights: unknown token {:?}", highlight.token)
+            })?;
+            spans.push((highlight.start..highlight.end, kind));
+        }
+        spans.sort_by_key(|(range, _)| range.start);
+        if spans.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
+            return Err("setHighlights: highlights overlap".into());
+        }
+        if let Some(range) = &args.range {
+            if range.start > range.end {
+                return Err(format!(
+                    "setHighlights: range {}..{} ends before it starts",
+                    range.start, range.end
+                ));
+            }
+            if let Some((outside, _)) = spans
+                .iter()
+                .find(|(span, _)| span.start < range.start || span.end > range.end)
+            {
+                return Err(format!(
+                    "setHighlights: highlight {}..{} is outside range {}..{}",
+                    outside.start, outside.end, range.start, range.end
+                ));
+            }
+        }
+
+        // Expiry is the only way a rebase fails, and it fails for any offset.
+        if self.revisions.rebase_offset(0, args.revision, Bias::After).is_err() {
+            return Ok(serde_json::json!({
+                "applied": false,
+                "reason": "expired",
+                "revision": self.revisions.revision(),
+            }));
+        }
+        let revisions = &self.revisions;
+        let rebase = |range: Range<usize>| {
+            rebase_highlight(range, |offset, bias| {
+                revisions
+                    .rebase_offset(offset, args.revision, bias)
+                    .unwrap_or(offset)
+            })
+        };
+        let length = self.content.utf16_len();
+        let range = match &args.range {
+            Some(range) => {
+                let range = rebase(range.start..range.end);
+                range.start.min(length)..range.end.min(length)
+            }
+            None => 0..length,
+        };
+        // Ascending UTF-16 offsets: the range around the spans in order.
+        let mut offsets = vec![range.start];
+        for (span, _) in &spans {
+            let span = rebase(span.clone());
+            if span.end > length {
+                return Err(format!(
+                    "setHighlights: highlight ends at {} past the text, which is {length} long",
+                    span.end
+                ));
+            }
+            offsets.extend([span.start, span.end]);
+        }
+        offsets.push(range.end);
+        let bytes = self.content.offsets_from_utf16(&offsets);
+
+        clear_highlights(&mut self.highlight, bytes[0]..bytes[bytes.len() - 1]);
+        let added = bytes[1..bytes.len() - 1]
+            .chunks(2)
+            .zip(&spans)
+            .filter(|(span, _)| span[0] < span[1])
+            .map(|(span, (_, kind))| HighlightSpan {
+                range: span[0]..span[1],
+                kind: *kind,
+            });
+        self.highlight.extend(added);
+        self.highlight.sort_by_key(|span| span.range.start);
+        cx.notify();
         Ok(serde_json::json!({ "applied": true, "revision": self.revisions.revision() }))
     }
 
@@ -1990,13 +2061,13 @@ mod tests {
         let font = gpui::font("Menlo");
         // " é" is three bytes: the run lengths must follow bytes, not chars.
         let text = "ab\nSELECT é";
-        let highlight = vec![vec![], vec![span(0..6, HighlightKind::Keyword)]];
+        let highlight = vec![span(3..9, HighlightKind::Keyword)];
 
         let runs = editor_runs(text, &highlight, &palette, &font, plain, None);
         let lens: Vec<_> = runs.iter().map(|run| run.len).collect();
-        assert_eq!(lens, [2, 1, 6, 3]);
-        assert_eq!(runs[2].color, palette.keyword);
-        assert_eq!(runs[3].color, plain);
+        assert_eq!(lens, [3, 6, 3]);
+        assert_eq!(runs[1].color, palette.keyword);
+        assert_eq!(runs[2].color, plain);
 
         // The composition "b\nSE" splits the first and keyword runs.
         let runs = editor_runs(text, &highlight, &palette, &font, plain, Some(&(1..5)));
@@ -2008,8 +2079,7 @@ mod tests {
             shape,
             [
                 (1, false, false),
-                (1, false, true),
-                (1, false, true),
+                (2, false, true),
                 (2, true, true),
                 (4, true, false),
                 (3, false, false),
@@ -2028,25 +2098,41 @@ mod tests {
     }
 
     #[test]
-    fn edits_move_untouched_line_spans_and_clear_touched_ones() {
-        let keyword = |start| vec![span(start..start + 1, HighlightKind::Keyword)];
-        let original = vec![keyword(0), keyword(1), keyword(2)];
-        let text = "a\nbb\nccc";
+    fn edits_move_highlights_like_text_attributes() {
+        let keyword = |range: Range<usize>| span(range, HighlightKind::Keyword);
+        let mapped = |change: Change| {
+            let mut spans = vec![keyword(2..5)];
+            map_highlights(&mut spans, change);
+            spans
+        };
+        let change = |start, old_len, new_len| Change {
+            start,
+            old_len,
+            new_len,
+        };
+        // Insertions before, at either edge, inside and after.
+        assert_eq!(mapped(change(0, 0, 3)), [keyword(5..8)]);
+        assert_eq!(mapped(change(2, 0, 3)), [keyword(5..8)]);
+        assert_eq!(mapped(change(5, 0, 3)), [keyword(2..5)]);
+        assert_eq!(mapped(change(3, 0, 3)), [keyword(2..8)]);
+        assert_eq!(mapped(change(6, 0, 3)), [keyword(2..5)]);
+        // Deletions cut the span, and one covering it removes it.
+        assert_eq!(mapped(change(1, 2, 0)), [keyword(1..3)]);
+        assert_eq!(mapped(change(4, 3, 0)), [keyword(2..4)]);
+        assert_eq!(mapped(change(1, 5, 0)), []);
+    }
 
-        // Two lines inserted inside line 1: it goes plain, line 2 moves down.
-        let mut lines = original.clone();
-        shift_line_spans(&mut lines, text, &Edit::new(3..3, "x\ny\n"));
-        assert_eq!(lines, [keyword(0), vec![], vec![], vec![], keyword(2)]);
+    #[test]
+    fn clearing_a_range_keeps_the_parts_of_spans_outside_it() {
+        let keyword = |range: Range<usize>| span(range, HighlightKind::Keyword);
+        let string = |range: Range<usize>| span(range, HighlightKind::String);
+        let mut spans = vec![keyword(0..4), string(6..8), keyword(10..14)];
+        clear_highlights(&mut spans, 2..12);
+        assert_eq!(spans, [keyword(0..2), keyword(12..14)]);
 
-        // Joining lines 0 and 1 leaves one plain line before line 2.
-        let mut lines = original.clone();
-        shift_line_spans(&mut lines, text, &Edit::new(1..2, ""));
-        assert_eq!(lines, [vec![], keyword(2)]);
-
-        // Without spans there is nothing to move.
-        let mut lines = Vec::new();
-        shift_line_spans(&mut lines, text, &Edit::new(0..0, "\n"));
-        assert!(lines.is_empty());
+        let mut spans = vec![keyword(0..4)];
+        clear_highlights(&mut spans, 4..6);
+        assert_eq!(spans, [keyword(0..4)]);
     }
 
     #[test]

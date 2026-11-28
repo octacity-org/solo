@@ -255,6 +255,11 @@ describe("tasks app automation", () => {
       expect(await editor.callMethod("getText")).toBe(
         "SELECT title FROM tasks WHERE completed = false"
       )
+      const highlighted = await editor.callMethod("setHighlights", {
+        revision: await editor.callMethod("revision"),
+        highlights: [{ start: 0, end: 6, token: "keyword" }],
+      })
+      expect(highlighted).toMatchObject({ applied: true })
 
       if (!(await waitForPaint(app))) {
         // Headless: no keystroke can land, but the controller still answers.

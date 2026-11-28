@@ -69,8 +69,11 @@ export type { StyleDesc } from "@solo/core"
 export type { EventPayload } from "@solo/native"
 export type {
   ApplyEditsResult,
+  HighlightToken,
+  SetHighlightsResult,
   TextareaController,
   TextEdit,
+  TextHighlight,
   TextSelection,
 } from "./textarea.js"
 export type {

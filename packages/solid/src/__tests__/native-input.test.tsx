@@ -410,40 +410,133 @@ describeNative("native text editors", () => {
     })
   })
 
-  describe("syntax highlighting", () => {
-    // Red pixels inside the editor: only a keyword painted red makes them.
-    function redPixels(name: string, language?: string) {
+  describe("highlights", () => {
+    const QUERY = "SELECT name\nFROM users"
+
+    function mountHighlighted() {
+      let controller!: TextareaController
       testRoot.render(() => (
         <View style={{ width: "100%", height: "100%", backgroundColor: "#000000" }}>
           <textarea
-            value={"SELECT name\nFROM users"}
-            language={language}
+            ref={(c: TextareaController) => (controller = c)}
+            value={QUERY}
             theme={{ syntax: { keyword: "#ff0000" } }}
             style={{ width: 300, color: "#ffffff" }}
           />
         </View>
       ))
-      // Highlighting runs after a short debounce on GPUI's clock.
-      testRoot.renderer.clockFastForward(100)
       const textarea = testRoot.findByType("textarea")[0]!
-      const [x, y, width, height] = testRoot.getElementBounds(textarea.id)!
+      return { controller, id: textarea.id }
+    }
+
+    // Red pixels inside the editor: only text painted as a keyword makes them.
+    function redArea(id: number, name: string) {
+      const [x, y, width, height] = testRoot.getElementBounds(id)!
       const file = path.join(SHOTS_DIR, `${name}.png`)
       testRoot.captureScreenshot(file)
       const png = readPng(file)
       const scale = png.width / testRoot.renderer.getWindowSize().width
-      let red = 0
+      let count = 0
+      let top = Infinity
       for (let py = y!; py < y! + height!; py++) {
         for (let px = x!; px < x! + width!; px++) {
           const [r, g, b] = png.rgb(px * scale, py * scale)
-          if (r > 200 && g < 80 && b < 80) red++
+          if (r > 200 && g < 80 && b < 80) {
+            count++
+            top = Math.min(top, py)
+          }
         }
       }
-      return red
+      return { count, top }
     }
+    const redPixels = (id: number, name: string) => redArea(id, name).count
 
-    it("paints SQL keywords in the keyword colour", () => {
-      expect(redPixels("textarea-sql-plain")).toBe(0)
-      expect(redPixels("textarea-sql", "sql")).toBeGreaterThan(20)
+    const KEYWORDS = [
+      { start: 0, end: 6, token: "keyword" },
+      { start: 12, end: 16, token: "keyword" },
+    ] as const
+
+    it("paints the app's highlights in the theme's token colours", () => {
+      const { controller, id } = mountHighlighted()
+      expect(redPixels(id, "textarea-highlights-plain")).toBe(0)
+
+      const revision = controller.revision()
+      expect(controller.setHighlights(revision, [...KEYWORDS])).toEqual({ applied: true, revision })
+      expect(redPixels(id, "textarea-highlights")).toBeGreaterThan(20)
+    })
+
+    it("replaces only the highlights inside a range", () => {
+      const { controller, id } = mountHighlighted()
+      const revision = controller.revision()
+      controller.setHighlights(revision, [...KEYWORDS])
+      const both = redPixels(id, "textarea-highlights-both")
+
+      // Clear the second line's highlight; the first keeps its colour.
+      controller.setHighlights(revision, [], { range: { start: 12, end: 22 } })
+      const first = redPixels(id, "textarea-highlights-first")
+      expect(first).toBeGreaterThan(20)
+      expect(first).toBeLessThan(both)
+    })
+
+    it("moves highlights from an older revision past the edits since", () => {
+      const { controller, id } = mountHighlighted()
+      const revision = controller.revision()
+      controller.applyEdits(revision, [{ start: 0, end: QUERY.length, text: "" }])
+
+      // Made for text that is gone: nothing is left to paint.
+      expect(controller.setHighlights(revision, [...KEYWORDS])).toEqual({
+        applied: true,
+        revision: controller.revision(),
+      })
+      expect(redPixels(id, "textarea-highlights-stale")).toBe(0)
+    })
+
+    it("keeps highlights with their text while it is edited", () => {
+      const { controller, id } = mountHighlighted()
+      controller.setHighlights(controller.revision(), [{ start: 12, end: 16, token: "keyword" }])
+      const before = redArea(id, "textarea-highlights-moved-before")
+      expect(before.count).toBeGreaterThan(20)
+
+      // A line inserted above moves "FROM" down a line. Had the highlight
+      // stayed at its offsets, it would now paint "name" on FROM's old line.
+      controller.applyEdits(controller.revision(), [{ start: 0, end: 0, text: "-- q\n" }])
+      const after = redArea(id, "textarea-highlights-moved-after")
+      expect(after.count).toBeGreaterThan(20)
+      expect(after.top).toBeGreaterThan(before.top + 10)
+    })
+
+    it("refuses highlights from a revision the log no longer holds", () => {
+      const { controller, id } = mountHighlighted()
+      const revision = controller.revision()
+      testRoot.renderer.nativeSimulateKeystrokes(id, Array(520).fill("a").join(" "))
+
+      expect(controller.setHighlights(revision, [...KEYWORDS])).toEqual({
+        applied: false,
+        reason: "expired",
+        revision: controller.revision(),
+      })
+    })
+
+    it("throws on malformed highlights", () => {
+      const { controller } = mountHighlighted()
+      const revision = controller.revision()
+      expect(() =>
+        controller.setHighlights(revision, [{ start: 0, end: 6, token: "nope" as "keyword" }]),
+      ).toThrow(/token/)
+      expect(() =>
+        controller.setHighlights(revision, [
+          { start: 0, end: 6, token: "keyword" },
+          { start: 3, end: 8, token: "string" },
+        ]),
+      ).toThrow(/overlap/)
+      expect(() =>
+        controller.setHighlights(revision, [{ start: 0, end: 6, token: "keyword" }], {
+          range: { start: 12, end: 22 },
+        }),
+      ).toThrow(/range/)
+      expect(() =>
+        controller.setHighlights(revision, [{ start: 0, end: 99, token: "keyword" }]),
+      ).toThrow(/past the text/)
     })
   })
 

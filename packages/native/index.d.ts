@@ -564,10 +564,6 @@ export declare class TestSoloRenderer {
   getElementBounds(id: number): Array<number> | null
   clockPause(): number
   clockSet(nowMs: number): number
-  /**
-   * Move the automation clock forward, and GPUI's own timers (debounces,
-   * caret blink) with it: the test dispatcher's clock only moves when told.
-   */
   clockFastForward(deltaMs: number): number
   clockResume(): number
   /** Get the root element ID, or null if no root is set. */

@@ -2,7 +2,7 @@
 ///
 /// Every offset is in UTF-16 code units, the unit JavaScript strings index by.
 
-import type { NativeRenderer } from "@solo/core"
+import type { NativeRenderer, SyntaxTheme } from "@solo/core"
 import { requireCapability } from "./capability.js"
 
 /** A replacement of `start..end` with `text`. */
@@ -21,6 +21,20 @@ export interface TextSelection {
 export type ApplyEditsResult =
   | { applied: true; revision: number }
   | { applied: false; reason: "conflict" | "expired"; revision: number }
+
+/** A key of the `theme` prop's `syntax` palette, such as `"keyword"`. */
+export type HighlightToken = keyof SyntaxTheme
+
+/** `start..end` painted in the colour the theme gives `token`. */
+export interface TextHighlight {
+  start: number
+  end: number
+  token: HighlightToken
+}
+
+export type SetHighlightsResult =
+  | { applied: true; revision: number }
+  | { applied: false; reason: "expired"; revision: number }
 
 /**
  * The `ref` of an `<input>` or `<textarea>`. Its methods act on the native
@@ -56,6 +70,21 @@ export interface TextareaController {
     edits: TextEdit[],
     options?: { selections?: TextSelection[]; undoable?: boolean },
   ): ApplyEditsResult
+  /**
+   * Replace the highlights with `highlights`, made against `revision`, which
+   * must not overlap. With `range`, only the highlights inside it are
+   * replaced, and every one of `highlights` must lie inside it.
+   *
+   * Highlights from an older revision are moved past the edits made since,
+   * as if they had been set then; if the editor no longer remembers
+   * `revision`, the call is rejected with `expired`. Edits move highlights
+   * too: text typed inside one joins it, text typed at its edges does not.
+   */
+  setHighlights(
+    revision: number,
+    highlights: TextHighlight[],
+    options?: { range?: { start: number; end: number } },
+  ): SetHighlightsResult
 }
 
 function assertOffset(value: unknown, path: string): asserts value is number {
@@ -83,6 +112,24 @@ function checkEdits(edits: TextEdit[]): TextEdit[] {
     if (edit.end < edit.start) throw new RangeError(`edits[${index}] ends before it starts`)
     if (typeof edit.text !== "string") throw new TypeError(`edits[${index}].text must be a string`)
     return { start: edit.start, end: edit.end, text: edit.text }
+  })
+}
+
+function checkRange(range: { start: number; end: number }, path: string) {
+  assertOffset(range?.start, `${path}.start`)
+  assertOffset(range.end, `${path}.end`)
+  if (range.end < range.start) throw new RangeError(`${path} ends before it starts`)
+  return { start: range.start, end: range.end }
+}
+
+function checkHighlights(highlights: TextHighlight[]): TextHighlight[] {
+  if (!Array.isArray(highlights)) throw new TypeError("highlights must be an array")
+  return highlights.map((highlight, index) => {
+    const { start, end } = checkRange(highlight, `highlights[${index}]`)
+    if (typeof highlight.token !== "string") {
+      throw new TypeError(`highlights[${index}].token must be a string`)
+    }
+    return { start, end, token: highlight.token }
   })
 }
 
@@ -120,6 +167,14 @@ export function createTextareaController(
         selections: options?.selections && checkSelections(options.selections, "options.selections"),
         undoable: options?.undoable ?? true,
       }) as ApplyEditsResult
+    },
+    setHighlights(revision, highlights, options) {
+      assertOffset(revision, "revision")
+      return call("setHighlights", {
+        revision,
+        highlights: checkHighlights(highlights),
+        range: options?.range && checkRange(options.range, "options.range"),
+      }) as SetHighlightsResult
     },
   }
 }

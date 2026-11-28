@@ -99,12 +99,6 @@ export interface WebviewProps extends SoloIntrinsicProps {
 
 /// `<input>` and `<textarea>`: native text editors.
 export interface TextEditorProps extends SoloIntrinsicProps {
-  /**
-   * Highlight the text as this language, such as `"sql"`. Highlighting runs
-   * off the main thread once typing pauses. Grammars are opt-in native
-   * features; without the one asked for, the text stays plain.
-   */
-  language?: string
   /** Stable controller for the mounted editor. */
   ref?: (controller: TextareaController) => void
 }

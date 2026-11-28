@@ -65,7 +65,6 @@ pub enum LanguageId {
     Css,
     Yaml,
     C,
-    Sql,
 }
 
 /// A capture class. One per theme colour.
@@ -99,6 +98,38 @@ pub enum HighlightKind {
 }
 
 impl HighlightKind {
+    /// The kind a theme token name stands for: the keys of the `syntax`
+    /// palette, such as `keyword` or `stringSpecial`.
+    pub fn from_token(token: &str) -> Option<Self> {
+        Some(match token {
+            "comment" => Self::Comment,
+            "keyword" => Self::Keyword,
+            "string" => Self::String,
+            "stringSpecial" => Self::StringSpecial,
+            "escape" => Self::Escape,
+            "number" => Self::Number,
+            "boolean" => Self::Boolean,
+            "typeName" => Self::Type,
+            "typeBuiltin" => Self::TypeBuiltin,
+            "constructor" => Self::Constructor,
+            "function" => Self::Function,
+            "functionBuiltin" => Self::FunctionBuiltin,
+            "macroName" => Self::Macro,
+            "property" => Self::Property,
+            "constant" => Self::Constant,
+            "variable" => Self::Variable,
+            "variableSpecial" => Self::VariableSpecial,
+            "parameter" => Self::Parameter,
+            "operator" => Self::Operator,
+            "punctuation" => Self::Punctuation,
+            "tag" => Self::Tag,
+            "attribute" => Self::Attribute,
+            "label" => Self::Label,
+            "invalid" => Self::Invalid,
+            _ => return None,
+        })
+    }
+
     /// Stable precedence used to resolve overlapping parser captures.
     /// Without it, nested captures resolve by iteration order and a string
     /// inside a macro flickers between two colours across parses.
@@ -430,28 +461,6 @@ fn rust_configuration() -> Result<HighlightConfiguration, HighlightError> {
     )
 }
 
-#[cfg(all(feature = "syntax", feature = "syntax-sql"))]
-fn sql_configuration() -> Result<HighlightConfiguration, HighlightError> {
-    // The SQL query uses nvim-treesitter's capture names. Map the ones with
-    // no entry in `CAPTURE_NAMES` onto the nearest kind, or they stay plain.
-    let highlights = tree_sitter_sequel::HIGHLIGHTS_QUERY
-        // `@spell` marks spell-checked text; as a second capture it takes the
-        // comment's highlight away.
-        .replace(" @spell", "")
-        .replace("@conditional", "@keyword")
-        .replace("@storageclass", "@keyword")
-        .replace("@field", "@property")
-        .replace("@float", "@number")
-        .replace("@parameter", "@variable.parameter");
-    make_configuration(
-        tree_sitter_sequel::LANGUAGE.into(),
-        "sql",
-        &highlights,
-        "",
-        "",
-    )
-}
-
 #[cfg(feature = "syntax")]
 fn configuration(language: LanguageId) -> Result<HighlightConfiguration, HighlightError> {
     #[allow(unused_imports)]
@@ -590,8 +599,6 @@ fn configuration(language: LanguageId) -> Result<HighlightConfiguration, Highlig
             "",
             "",
         ),
-        #[cfg(feature = "syntax-sql")]
-        Sql => sql_configuration(),
         _ => Err(HighlightError::UnknownLanguage),
     }
 }
@@ -690,7 +697,6 @@ pub fn language_for_alias(alias: &str) -> Option<LanguageId> {
         "css" => LanguageId::Css,
         "yaml" | "yml" => LanguageId::Yaml,
         "c" | "h" => LanguageId::C,
-        "sql" => LanguageId::Sql,
         _ => return None,
     })
 }
@@ -793,31 +799,6 @@ mod tests {
         // Line 0 is 16 bytes ("café" is 5), so nothing may reach past it and
         // in particular no span may swallow the newline.
         assert!(document.lines[0].iter().all(|s| s.range.end <= 16));
-    }
-
-    #[test]
-    fn sql_highlights_keywords_strings_numbers_and_comments() {
-        let source = "-- top\nSELECT name FROM users WHERE id = 42 AND note = 'x';";
-        let document = highlight(HighlightRequest {
-            source,
-            path: Some("query.sql"),
-            fence_tag: None,
-        })
-        .unwrap();
-        assert_eq!(document.language, LanguageId::Sql);
-        let line = "SELECT name FROM users WHERE id = 42 AND note = 'x';";
-        let kind_of = |text: &str| {
-            let start = line.find(text).unwrap();
-            document.lines[1]
-                .iter()
-                .find(|span| span.range.start <= start && start < span.range.end)
-                .map(|span| span.kind)
-        };
-        assert_eq!(document.lines[0].first().map(|span| span.kind), Some(HighlightKind::Comment));
-        assert_eq!(kind_of("SELECT"), Some(HighlightKind::Keyword));
-        assert_eq!(kind_of("WHERE"), Some(HighlightKind::Keyword));
-        assert_eq!(kind_of("42"), Some(HighlightKind::Number));
-        assert_eq!(kind_of("'x'"), Some(HighlightKind::String));
     }
 
     #[test]
