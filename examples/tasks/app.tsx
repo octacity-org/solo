@@ -593,8 +593,11 @@ export function TasksApp() {
         value={query()}
         maxRows={3}
         onChange={(e) => {
-          setQuery(String(e.value ?? ""))
-          queryEditor?.setHighlights(e.revision ?? 0, sqlHighlights(query()))
+          // Highlight the event's own text: the signal reads the old value
+          // until Solid flushes.
+          const text = String(e.value ?? "")
+          setQuery(text)
+          queryEditor?.setHighlights(e.revision ?? 0, sqlHighlights(text))
         }}
         onSelectionChange={(e) => {
           const selection = e.selections?.[0]

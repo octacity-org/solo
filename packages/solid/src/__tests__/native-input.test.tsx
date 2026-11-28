@@ -8,6 +8,7 @@ import { createSolidNativeTestRoot, hasNativeTestRenderer } from "../testing.js"
 import type { SolidNativeTestRoot } from "../testing.js"
 import type { TextareaController } from "../textarea.js"
 import { Text, View } from "../components.js"
+import fs from "fs"
 import path from "path"
 import { readPng, SHOTS_DIR } from "./test-utils.js"
 
@@ -432,6 +433,7 @@ describeNative("native text editors", () => {
     // Red pixels inside the editor: only text painted as a keyword makes them.
     function redArea(id: number, name: string) {
       const [x, y, width, height] = testRoot.getElementBounds(id)!
+      fs.mkdirSync(SHOTS_DIR, { recursive: true })
       const file = path.join(SHOTS_DIR, `${name}.png`)
       testRoot.captureScreenshot(file)
       const png = readPng(file)
