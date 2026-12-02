@@ -9,9 +9,10 @@ JSX becomes native elements in a Rust tree, painted with Metal, Vulkan or
 DirectX.
 
 Solo's current release is
-[`0.4.0`](https://github.com/octacity-org/solo/releases/tag/v0.4.0). It
-publishes prebuilt native bindings for six targets and the macOS menu
-helpers. There is no npm package, so you build Solo from source or
+[`0.5.0`](https://github.com/octacity-org/solo/releases/tag/v0.5.0). It
+publishes prebuilt native bindings for six targets, each with and without
+automation, the macOS menu helpers, and `@solo/solid` and `@solo/native`
+package tarballs. There is no npm package, so you build Solo from source or
 [use a release](#using-a-release-instead-of-a-checkout). macOS is the
 primary platform; see [Platform status](#platform-status).
 
