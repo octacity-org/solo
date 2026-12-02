@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { createRoot, createSignal, flush } from "solid-js"
 import type { Accessor } from "solid-js"
-import { handleSoloEvent, MockNativeRenderer } from "@solo/core"
+import { handleSoloEvent, MockNativeRenderer } from "../core/index.js"
 import { createSystemAppearance, flushMutations, render, setSoloRenderer, Text, View } from "@solo/solid"
 
 class AppearanceRenderer extends MockNativeRenderer {

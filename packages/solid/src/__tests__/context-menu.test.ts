@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { MockNativeRenderer } from "@solo/core"
+import { MockNativeRenderer } from "../core/index.js"
 import { createRenderEffect, createRoot, createSignal, flush } from "solid-js"
 import { createContextMenu, setSoloRenderer } from "@solo/solid"
 

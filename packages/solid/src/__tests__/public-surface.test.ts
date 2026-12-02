@@ -1,10 +1,9 @@
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import * as automation from "../automation.js"
 import { solidUniversal } from "../vite.js"
 
 type PackageManifest = {
-  private?: boolean
   dependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
   exports?: Record<string, unknown>
@@ -52,26 +51,46 @@ describe("Solid public package boundary", () => {
     })
   })
 
-  it("keeps the implementation packages behind @solo/solid", () => {
+  it("keeps the native package behind @solo/solid", () => {
     const solid = readPackage("../../package.json")
-    const core = readPackage("../../../core/package.json")
     const tasks = readPackage("../../../../examples/tasks/package.json")
     const counter = readPackage(
       "../../../../examples/solid-counter/package.json",
     )
 
-    expect(core.private).toBe(true)
-    expect(solid.dependencies).toMatchObject({
-      "@solo/core": expect.any(String),
-      "@solo/native": expect.any(String),
-    })
+    expect(solid.dependencies).toHaveProperty("@solo/native")
     expect(solid.peerDependencies ?? {}).not.toHaveProperty("@solo/native")
 
     for (const example of [tasks, counter]) {
       expect(example.dependencies).toHaveProperty("@solo/solid")
-      expect(example.dependencies).not.toHaveProperty("@solo/core")
       expect(example.dependencies).not.toHaveProperty("@solo/native")
       expect(example.dependencies).not.toHaveProperty("@solidjs/universal")
+    }
+  })
+
+  // src/core is the framework-free kernel: the mutation protocol, event
+  // registry, batching, mock renderer and automation. It must not import
+  // Solid or the Solid host around it.
+  it("keeps src/core free of Solid and of the rest of the package", () => {
+    const core = new URL("../core/", import.meta.url)
+    const files = readdirSync(core, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.tsx?$/.test(file))
+    expect(files).toContain("index.ts")
+
+    const allowed = /^(node:|@solo\/native$|eventsource-parser$)/
+    for (const file of files) {
+      const source = readFileSync(new URL(file, core), "utf8")
+      const specifiers = [
+        ...source.matchAll(/\bfrom\s+"([^"]+)"|\bimport\s*\(\s*"([^"]+)"\s*\)/g),
+      ].map((match) => match[1] ?? match[2]!)
+      for (const specifier of specifiers) {
+        if (specifier.startsWith(".")) {
+          const target = new URL(specifier, new URL(file, core)).href
+          expect(target.startsWith(core.href), `${file} imports ${specifier}`).toBe(true)
+        } else {
+          expect(specifier, `${file} imports ${specifier}`).toMatch(allowed)
+        }
+      }
     }
   })
 })

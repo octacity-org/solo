@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { wrapWithBatching } from "../batching.js"
-import { soloEventTypeForProp } from "../events.js"
+import { wrapWithBatching } from "../core/batching.js"
+import { soloEventTypeForProp } from "../core/events.js"
 import {
   clearEventHandlers,
   handleSoloEvent,
   registerEventHandler,
   unregisterEventHandlers,
-} from "../event-registry.js"
-import type { NativeRenderer } from "../types.js"
+} from "../core/event-registry.js"
+import type { NativeRenderer } from "../core/types.js"
 
 function mockRenderer(): NativeRenderer & { applyBatch(json: string): number[]; calls: string[][] } {
   const calls: string[][] = []

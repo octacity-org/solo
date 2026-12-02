@@ -2,7 +2,7 @@
 
 import { createSignal } from "solid-js"
 import { describe, expect, it } from "vitest"
-import { MockNativeRenderer } from "@solo/core"
+import { MockNativeRenderer } from "../core/index.js"
 import { mountTest } from "../test-utils.js"
 import type { WebviewController } from "../webview.js"
 

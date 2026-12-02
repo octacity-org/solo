@@ -11,9 +11,9 @@ import { createSignal, For, Show } from "solid-js"
 import { createStore } from "solid-js"
 import { View, Text } from "@solo/solid"
 import { mountTest, findByTestId } from "../test-utils.js"
-import { handleSoloEvent } from "@solo/core"
+import { handleSoloEvent } from "../core/index.js"
 import type { EventPayload } from "@solo/native"
-import type { MockElement } from "@solo/core"
+import type { MockElement } from "../core/index.js"
 
 interface Task {
   id: number

@@ -1,7 +1,8 @@
-// Solo Core — private implementation kernel for @solo/solid.
+// Solo's framework-free kernel inside @solo/solid.
 //
 // It deliberately does not import Solid: it owns the native mutation protocol
 // vocabulary, event registry, and batching used by the Solid host.
+// public-surface.test.ts checks that nothing here imports outside src/core.
 
 export * from "./types.js"
 export {

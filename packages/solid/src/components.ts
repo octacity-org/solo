@@ -5,7 +5,7 @@
 /// builds with plain tsc; compiled user JSX lands on the same ops anyway.
 
 import type { EventPayload } from "@solo/native"
-import type { MotionProps, SoloTheme, StyleDesc } from "@solo/core"
+import type { MotionProps, SoloTheme, StyleDesc } from "./core/index.js"
 import { createMemo, createSignal, For, merge, untrack } from "solid-js"
 import type { Accessor } from "solid-js"
 import { createComponent, universal } from "./runtime.js"

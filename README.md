@@ -35,7 +35,7 @@ primary platform; see [Platform status](#platform-status).
 git clone https://github.com/octacity-org/solo.git
 cd solo
 bun install
-bun run build                  # native addon, then @solo/core and @solo/solid
+bun run build                  # native addon, then @solo/solid
 cd examples/solid-counter
 bun run start                  # vite build, then bun dist/index.js
 ```
@@ -90,7 +90,7 @@ Applications import only `@solo/solid`, plus `solid-js` (Solid 2,
 flowchart TD
     App["Your app (TSX + Solid)"]
     Solid["@solo/solid: Solid custom renderer"]
-    Core["@solo/core: mutation batching, events (private)"]
+    Core["@solo/solid core: mutation batching, events (internal)"]
     Native["@solo/native: retained element tree in Rust (napi-rs)"]
     GPUI["GPUI: layout and GPU painting"]
 
@@ -496,7 +496,6 @@ production build.
 
 ```bash
 cd packages/solid && bun run test       # vitest; use `bun run test`, not `bun test`
-cd packages/core && bun run test
 cd packages/native && cargo test --features test-support --lib --test layout_probe
 ```
 
@@ -550,8 +549,7 @@ other Windows features above are not covered by a test.
 
 | Package | Role |
 |---|---|
-| [`@solo/solid`](packages/solid) | The public package: components, `render()`, `solo` CLI, Vite plugin, automation client and test helpers. |
-| [`@solo/core`](packages/core) | Private: mutation protocol types, batching, event registry, mock renderer, automation implementation. |
+| [`@solo/solid`](packages/solid) | The public package: components, `render()`, `solo` CLI, Vite plugin, automation client and test helpers. Its framework-free kernel (mutation protocol, batching, event registry, mock renderer) lives in `src/core/`. |
 | [`@solo/native`](packages/native) | Internal Rust and napi-rs addon: retained tree, GPUI elements, text, automation host, test renderer. |
 
 | Example | Shows |

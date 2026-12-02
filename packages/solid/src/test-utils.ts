@@ -1,13 +1,13 @@
 /// Test helpers for the Solid package.
 ///
 /// The GPU-backed TestSoloRenderer is macOS-only, so tests run against
-/// MockNativeRenderer from @solo/core. It records every mutation op, which
+/// MockNativeRenderer from ./core. It records every mutation op, which
 /// lets us assert the exact protocol traffic (e.g. that a signal-driven text
 /// change produces one setText op and no tree rebuild).
 
-import { handleSoloEvent, MockNativeRenderer } from "@solo/core"
+import { handleSoloEvent, MockNativeRenderer } from "./core/index.js"
 import type { EventPayload } from "@solo/native"
-import type { MockElement, MockNativeRenderer as MockNativeRendererType } from "@solo/core"
+import type { MockElement, MockNativeRenderer as MockNativeRendererType } from "./core/index.js"
 import { render } from "./index.js"
 
 export interface SolidTestRoot {

@@ -5,7 +5,7 @@
 /// compiler emits calls against the functions re-exported here, and each one
 /// maps onto the native mutation protocol (createElement / appendChild /
 /// insertBefore / setText / setStyle / setEventListener / setCustomProp /
-/// commitMutations) through @solo/core's NativeRenderer interface.
+/// commitMutations) through ./core's NativeRenderer interface.
 ///
 /// Fine-grained updates stay fine-grained: a signal-driven text change only
 /// produces a single `setText` op in the next batch, never a tree rebuild.
@@ -20,8 +20,8 @@ import {
   clearEventHandlers,
   soloEventTypeForProp,
   wrapWithBatching,
-} from "@solo/core"
-import type { NativeRenderer, StyleDesc } from "@solo/core"
+} from "./core/index.js"
+import type { NativeRenderer, StyleDesc } from "./core/index.js"
 import {
   createWebviewController,
   type InternalWebviewController,

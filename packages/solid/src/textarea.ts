@@ -2,7 +2,7 @@
 ///
 /// Every offset is in UTF-16 code units, the unit JavaScript strings index by.
 
-import type { NativeRenderer, SyntaxTheme } from "@solo/core"
+import type { NativeRenderer, SyntaxTheme } from "./core/index.js"
 import { requireCapability } from "./capability.js"
 
 /** A replacement of `start..end` with `text`. */

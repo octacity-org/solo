@@ -1,6 +1,6 @@
 /// Scroll control from app code, for scroll containers and virtual lists.
 
-import type { NativeRenderer } from "@solo/core"
+import type { NativeRenderer } from "./core/index.js"
 import { requireCapability } from "./capability.js"
 
 /** A scroll position in pixels from the start of the content. */

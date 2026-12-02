@@ -88,7 +88,7 @@ export type {
   MotionTransition,
   SoloTheme,
   StyleDesc,
-} from "@solo/core"
+} from "./core/index.js"
 export type { EventPayload } from "@solo/native"
 export type {
   ApplyEditsResult,

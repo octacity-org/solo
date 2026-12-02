@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { MockNativeRenderer } from "@solo/core"
+import { MockNativeRenderer } from "../core/index.js"
 import { setSoloRenderer, showAlert } from "@solo/solid"
 import type { AppWindow } from "@solo/solid"
 

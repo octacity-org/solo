@@ -5,7 +5,7 @@
 /// module validates and decodes it into the small JSON-compatible value space
 /// applications can safely consume.
 
-import type { NativeRenderer } from "@solo/core"
+import type { NativeRenderer } from "./core/index.js"
 import type { EventPayload } from "@solo/native"
 import { requireCapability } from "./capability.js"
 

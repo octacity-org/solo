@@ -50,7 +50,7 @@ just as for a button callback.
   disposed registration cannot invoke a new command with the same public ID.
 - Registration failures are synchronous and leave existing commands intact.
 
-Application code imports neither `@solo/core` nor `@solo/native`. The internal
+Application code imports only `@solo/solid`, never `@solo/native`. The internal
 bridge replaces a complete descriptor list; native menu and keyboard input
 both emit the same application-command event to the Solid callback.
 
@@ -116,8 +116,7 @@ and input/contenteditable WebView first responders. Native parser/scope tests
 also cover detached scopes and reserved bindings. IME composition and physical
 AppKit menu accelerators still need manual macOS verification.
 
-To build the standalone macOS verification app after building the native addon
-and core package:
+To build the standalone macOS verification app after building the native addon:
 
 ```sh
 bun packages/solid/src/__tests__/fixtures/package-commands.ts

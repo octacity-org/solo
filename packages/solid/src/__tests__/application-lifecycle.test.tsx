@@ -1,5 +1,5 @@
-import { handleSoloEvent, MockNativeRenderer } from "@solo/core"
-import type { MockElement } from "@solo/core"
+import { handleSoloEvent, MockNativeRenderer } from "../core/index.js"
+import type { MockElement } from "../core/index.js"
 import type { WindowOptions } from "@solo/native"
 import { createSignal } from "solid-js"
 import { describe, expect, it } from "vitest"
