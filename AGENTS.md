@@ -335,9 +335,11 @@ together; CI fails (`omniship generate --check`) when they are stale.
 
 - `build.yml` (CI) runs on pull requests and pushes to main: Check (Linux and
   macOS test suites, the `examples/tasks` automation suite on Windows, the
-  `Cargo.lock` check), then Build (lean
-  `build:release` bindings for all six targets and the macOS
-  `solo-context-menu` helpers).
+  `Cargo.lock` check), then Build: for all six targets, the lean
+  `build:release` binding and the automation-enabled `build:release:full`
+  one (`solo-native-automation.<target>.node`), the macOS
+  `solo-context-menu` helpers, and `bun pm pack` tarballs of `@solo/solid`
+  and `@solo/native` (the loader, no binaries).
 - `ship.yml` runs on a pushed `v*` tag and publishes those Build files as a
   GitHub release; nothing else is released. Bump every package version
   before tagging: the release does not compare the tag with them.

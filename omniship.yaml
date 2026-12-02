@@ -18,6 +18,10 @@ build:
     uses: core/python
     with:
       callable: workflow.py:pipeline:build:bindings
+  packages:
+    uses: core/python
+    with:
+      callable: workflow.py:pipeline:build:packages
 ship:
   github-release:
     uses: github/release

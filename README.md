@@ -11,7 +11,8 @@ DirectX.
 Solo's current release is
 [`0.4.0`](https://github.com/octacity-org/solo/releases/tag/v0.4.0). It
 publishes prebuilt native bindings for six targets and the macOS menu
-helpers. There is no npm package, so you build Solo from source. macOS is the
+helpers. There is no npm package, so you build Solo from source or
+[use a release](#using-a-release-instead-of-a-checkout). macOS is the
 primary platform; see [Platform status](#platform-status).
 
 ## Contents
@@ -75,6 +76,29 @@ export default defineConfig({
 
 Applications import only `@solo/solid`, plus `solid-js` (Solid 2,
 `2.0.0-rc.21`).
+
+### Using a release instead of a checkout
+
+Releases after 0.4.0 also attach `solo-solid-<version>.tgz` and
+`solo-native-<version>.tgz`. The native tarball is only the loader. Point
+`@solo/native` at it with `overrides`, so `@solo/solid`'s dependency on it does
+not go to npm:
+
+```json
+{
+  "dependencies": { "@solo/solid": "./vendor/solo-solid-0.5.0.tgz" },
+  "overrides": { "@solo/native": "./vendor/solo-native-0.5.0.tgz" }
+}
+```
+
+Then put your platform's binding from the same release beside the loader, as
+`node_modules/@solo/native/solo-native.<platform>.node` (for example
+`solo-native.darwin-arm64.node`). Each platform has two: `solo-native.*.node`
+is the lean one for shipping, and `solo-native-automation.*.node` adds the
+automation server that `solidUniversal({ automation: true })` and
+`@solo/solid/automation` tests drive; rename it to `solo-native.*.node` when
+you copy it. On macOS, an app with context menus also needs
+`solo-context-menu.darwin-<arch>` from the release in the same directory.
 
 ## Requirements
 
@@ -524,8 +548,9 @@ other Windows features above are not covered by a test.
 
 ## Current boundaries
 
-- Not published to npm. A pushed `v*` tag publishes the lean native bindings
-  for all six targets and the macOS menu helpers as a GitHub release.
+- Not published to npm. A pushed `v*` tag publishes a GitHub release with
+  lean and automation-enabled native bindings for all six targets, the macOS
+  menu helpers, and tarballs of `@solo/solid` and `@solo/native`'s loader.
 - Desktop integration is the same on macOS and Linux: desktop actions, file
   dialogs, alerts, multiple windows, window tabs, document windows, menus and
   the application controls all work. The macOS Dock menu and tab overview

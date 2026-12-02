@@ -2,8 +2,9 @@
 
 Pull requests and pushes to main run the CI workflow (build.yml), which runs
 Check and then Build. A pushed v* tag runs the Release workflow (ship.yml):
-Check, Build, then a GitHub release carrying the lean native bindings for
-every target and the macOS menu helpers.
+Check, Build, then a GitHub release carrying, for every target, the lean
+native binding and an automation-enabled one, the macOS menu helpers, and
+tarballs of @solo/solid and @solo/native's loader.
 
 Run `omniship generate` after editing this file and commit the regenerated
 files with it.
@@ -103,8 +104,7 @@ console.log("exports:", Object.keys(require(binding)).length)
 """
 
 
-def load_binding(ctx, suffix):
-    binding = f"solo-native.{suffix}.node"
+def load_binding(ctx, binding):
     run(ctx, "bun", "-e", LOAD_BINDING, cwd=NATIVE, env={"SOLO_BINDING": binding})
 
 
@@ -207,7 +207,7 @@ def check(stage):
             ctx, "cargo", "nextest", "run", "--locked", "--features", "test-support",
             "--lib", "open_urls::", cwd=NATIVE,
         )  # fmt: skip
-        load_binding(ctx, "win32-x64-msvc")
+        load_binding(ctx, "solo-native.win32-x64-msvc.node")
         run(ctx, "bun", "run", "build", cwd="packages/solid")
         run(ctx, "bun", "run", "build:automation", cwd="examples/tasks")
         run(ctx, "bun", "run", "test", cwd="examples/tasks")
@@ -276,8 +276,9 @@ def build(stage):
         ),
     )
     def bindings(ctx):
-        """Build one target's lean (no default features) binding, plus the
-        menu helper on macOS. These files are the release assets."""
+        """Build one target's lean (no default features) binding, its
+        automation-enabled binding, and the menu helper on macOS. These files
+        are the release assets."""
         target = ctx.env.get("SOLO_TARGET")
         if target not in TARGETS:
             ctx.fail(f"SOLO_TARGET must name a release target, got {target!r}")
@@ -286,6 +287,13 @@ def build(stage):
         if darwin:
             run(ctx, "xcodebuild", "-downloadComponent", "MetalToolchain")
         run(ctx, "bun", "install")
+        binding = f"solo-native.{suffix}.node"
+        # Apps tested through automation (solidUniversal({ automation: true }))
+        # need the automation feature. Both builds write `binding`, so the
+        # automation one is built first and renamed.
+        automation = f"solo-native-automation.{suffix}.node"
+        run(ctx, "bun", "run", "build:release:full", "--target", target, cwd=NATIVE)
+        shutil.move(ctx.workspace / NATIVE / binding, ctx.workspace / NATIVE / automation)
         run(ctx, "bun", "run", "build:release", "--target", target, cwd=NATIVE)
         # A binding that builds can still fail to load (a missing DLL export
         # once broke every Windows build). Cross-compiled targets cannot load
@@ -293,13 +301,36 @@ def build(stage):
         machine = platform_module.machine().lower()
         host = "aarch64" if machine in ("arm64", "aarch64") else "x86_64"
         if target.split("-")[0] == host:
-            load_binding(ctx, suffix)
+            load_binding(ctx, binding)
+            load_binding(ctx, automation)
         else:
             ctx.log.output(f"Skipping the load check: {target} does not run on {host}")
-        ctx.artifacts.add(f"{NATIVE}/solo-native.{suffix}.node", platform=platform)
+        ctx.artifacts.add(f"{NATIVE}/{binding}", platform=platform)
+        ctx.artifacts.add(f"{NATIVE}/{automation}", platform=platform)
         if darwin:
             helper = f"solo-context-menu.{suffix}"
             ctx.artifacts.add(f"{NATIVE}/{helper}", platform=platform)
+
+
+    @stage.task(requires=[BUN], execution=github.job(timeout_minutes=15))
+    def packages(ctx):
+        """Pack @solo/solid and @solo/native as release tarballs. `bun pm
+        pack` turns `workspace:^` into the version. The native tarball is the
+        loader only: an app puts its target's binding from the release beside
+        the loader's index.js."""
+        native = ctx.workspace / NATIVE
+        if any(native.glob("*.node")) or any(native.glob("solo-context-menu.*")):
+            ctx.fail("packages/native holds built files; its tarball must be the loader only")
+        run(ctx, "bun", "install")
+        run(ctx, "bun", "run", "build", cwd="packages/solid")
+        destination = ctx.workspace / "release-packages"
+        for package in ("packages/solid", NATIVE):
+            run(ctx, "bun", "pm", "pack", "--destination", str(destination), cwd=package)
+        tarballs = sorted(destination.glob("*.tgz"))
+        if len(tarballs) != 2:
+            ctx.fail(f"expected two tarballs, got {[tarball.name for tarball in tarballs]}")
+        for tarball in tarballs:
+            ctx.artifacts.add(tarball, platform=Platform.ANY)
 
 
 @pipeline.ship
