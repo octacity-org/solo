@@ -10,9 +10,8 @@
     "examples/webview-preview"
   ],
   "scripts": {
-    "build": "bun run build:native && bun run build:core && bun run build:solid",
+    "build": "bun run build:native && bun run build:solid",
     "build:native": "cd packages/native && bun run build",
-    "build:core": "cd packages/core && bun run build",
     "build:solid": "cd packages/solid && bun run build",
     "dev": "bun scripts/dev.ts"
   },

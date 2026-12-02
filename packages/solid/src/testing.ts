@@ -9,7 +9,7 @@
 
 import type { EventPayload } from "@solo/native"
 import { flush as flushSolid } from "solid-js"
-import { clearEventHandlers, handleSoloEvent } from "@solo/core"
+import { clearEventHandlers, handleSoloEvent } from "./core/index.js"
 import type { WindowOptions } from "@solo/native"
 import { setWindowHost } from "./root.js"
 import { mount as mountTree, resetIdCounter, flushMutations } from "./runtime.js"

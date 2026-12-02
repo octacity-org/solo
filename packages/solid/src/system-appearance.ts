@@ -1,7 +1,7 @@
 import { createSignal, flush, getOwner, onCleanup } from "solid-js"
 import type { Accessor } from "solid-js"
-import { registerEventHandler, unregisterEventHandler } from "@solo/core"
-import type { NativeRenderer } from "@solo/core"
+import { registerEventHandler, unregisterEventHandler } from "./core/index.js"
+import type { NativeRenderer } from "./core/index.js"
 import { getSoloRenderer } from "./runtime.js"
 import { requireCapability } from "./capability.js"
 

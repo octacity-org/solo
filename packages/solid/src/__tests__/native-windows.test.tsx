@@ -3,7 +3,7 @@
 
 import { createSignal } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { handleSoloEvent, registerEventHandler } from "@solo/core"
+import { handleSoloEvent, registerEventHandler } from "../core/index.js"
 import type { EventPayload } from "@solo/native"
 import { createSolidNativeTestRoot, hasNativeTestRenderer } from "../testing.js"
 import type { SolidNativeTestRoot } from "../testing.js"

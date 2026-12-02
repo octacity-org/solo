@@ -9,7 +9,7 @@
 /// `components.ts`, so the package builds with plain tsc.
 
 import type { EventPayload } from "@solo/native"
-import type { SoloTheme, StyleDesc } from "@solo/core"
+import type { SoloTheme, StyleDesc } from "./core/index.js"
 import { createContext, createMemo, createSignal, For, onCleanup, Show, useContext } from "solid-js"
 import type { Accessor, Element as SolidElement } from "solid-js"
 import { createComponent, universal } from "./runtime.js"

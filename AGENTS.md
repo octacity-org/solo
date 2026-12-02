@@ -9,7 +9,7 @@ TypeScript / TSX
       ↓
     Solid          ← custom renderer (@solidjs/babel-plugin, universal mode)
       ↓
-@solo/core        ← private, framework-free mutation kernel
+@solo/solid/src/core ← internal, framework-free mutation kernel
       ↓
 @solo/native      ← napi-rs bridge, retained tree in Rust
       ↓
@@ -25,13 +25,6 @@ TypeScript / TSX
   release builds ship without grammars), markdown/diff rendering, native input editors, motion,
   automation host + GPU-backed test renderer (macOS, Linux), and the frame
   clock.
-- **`packages/core`** (`@solo/core`): private, framework-free TypeScript
-  implementation. The
-  mutation protocol vocabulary (`StyleDesc`, `NativeRenderer`), event-handler
-  registry, `wrapWithBatching` (queues ops → one `applyBatch` FFI call),
-  event-prop mapping, `MockNativeRenderer`, and the automation
-  client/protocol. Application code must not import this package directly;
-  it remains framework-free as an internal architectural boundary.
 - **`packages/solid`** (`@solo/solid`): Solid custom renderer. `src/runtime.ts`
   is the `moduleName` target for `@solidjs/babel-plugin`
   (`generate: "universal"`);
@@ -39,6 +32,13 @@ TypeScript / TSX
   primitives, window `render()`, `@solo/solid/automation`,
   `@solo/solid/testing`, `@solo/solid/vite`, and a types-only jsx-runtime.
   This is the only `@solo/*` package application developers import.
+  - `src/core/` is the framework-free kernel: the mutation protocol
+    vocabulary (`StyleDesc`, `NativeRenderer`), event-handler registry,
+    `wrapWithBatching` (queues ops → one `applyBatch` FFI call), event-prop
+    mapping, `MockNativeRenderer`, and the automation client/protocol. It
+    imports only itself, `node:*`, `@solo/native` and `eventsource-parser`;
+    `public-surface.test.ts` enforces that. It was the `@solo/core` package
+    until React support was removed.
 - React support was removed; see git history.
 - Naming: packages/product are `@solo/*` / Solo; the Rust crate
   (`gpuix-native`), napi binary name and internal symbols like `GpuixView`
@@ -240,7 +240,7 @@ token rather than being swallowed by the `UiCommand` channel.
   on macOS, wgpu (Vulkan) on Linux. Gate with `hasNativeTestRenderer`.
 - Layout ground-truth: `packages/native/tests/layout_probe.rs` draws the
   real builder chain headlessly and asserts ScrollHandle geometry.
-- Run: `bun run test` inside packages/solid or packages/core;
+- Run: `bun run test` inside packages/solid;
   `cargo test --features test-support --lib --test layout_probe` in
   packages/native (plain `cargo test` skips the GPU test-renderer tests).
   Use `bun run test`, not `bun test` (vitest).
@@ -343,9 +343,8 @@ together; CI fails (`omniship generate --check`) when they are stale.
   before tagging: the release does not compare the tag with them.
 
 The packages are not published to npm. Public package manifests carry a
-`prepublishOnly` guard that aborts a local `npm publish`, while `@solo/core`
-is explicitly private, so npm publishing takes a deliberate decision rather
-than an accidental version bump. When npm publishing returns, stand up a
+`prepublishOnly` guard that aborts a local `npm publish`, so npm publishing
+takes a deliberate decision rather than an accidental version bump. When npm publishing returns, stand up a
 versioning workflow (changesets or equivalent) in the same change. There is
 no `CHANGELOG.md`: the first release starts its history.
 
@@ -365,6 +364,6 @@ no `CHANGELOG.md`: the first release starts its history.
 ## Contributing
 
 1. Rust changes: `packages/native/src/`.
-2. TS changes: `packages/core` (private kernel) or `packages/solid` (public
-   Solid API and renderer).
-3. Keep `@solo/core` free of framework imports and out of application code.
+2. TS changes: `packages/solid` (public Solid API and renderer, with the
+   framework-free kernel in `src/core/`).
+3. Keep `src/core/` free of framework imports and out of the public exports.

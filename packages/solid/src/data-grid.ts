@@ -1,6 +1,6 @@
 /// Types and controller methods for `DataGrid`, the native `<data-grid>`.
 
-import type { NativeRenderer } from "@solo/core"
+import type { NativeRenderer } from "./core/index.js"
 import { requireCapability } from "./capability.js"
 import type { ScrollController } from "./scroll.js"
 

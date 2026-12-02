@@ -35,7 +35,7 @@
 import fs from "fs"
 import { beforeAll, describe, it } from "vitest"
 import { flush as flushSolid, onCleanup } from "solid-js"
-import { handleSoloEvent } from "@solo/core"
+import { handleSoloEvent } from "../core/index.js"
 import { createSolidNativeTestRoot, hasNativeTestRenderer } from "../testing.js"
 import type { SolidNativeTestRoot } from "../testing.js"
 import { flushMutations } from "../runtime.js"

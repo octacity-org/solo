@@ -7,7 +7,7 @@
 /// protocol accepts style objects, event handlers and custom props.
 
 import type { Element as SolidElement } from "solid-js"
-import type { MotionProps, StyleDesc } from "@solo/core"
+import type { MotionProps, StyleDesc } from "./core/index.js"
 import type { EventPayload } from "@solo/native"
 import type {
   WebviewController,

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { createRoot, createSignal, flush } from "solid-js"
-import { handleSoloEvent, MockNativeRenderer } from "@solo/core"
+import { handleSoloEvent, MockNativeRenderer } from "../core/index.js"
 import { registerApplicationCommand, render, setSoloRenderer } from "@solo/solid"
 
 type Descriptor = {

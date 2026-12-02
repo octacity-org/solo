@@ -11,8 +11,8 @@ import {
   handleSoloEvent,
   registerEventHandler,
   unregisterEventHandler,
-} from "@solo/core"
-import type { NativeRenderer } from "@solo/core"
+} from "./core/index.js"
+import type { NativeRenderer } from "./core/index.js"
 import type { Element as SolidElement } from "solid-js"
 import { automateWhenPiped } from "./automation-host.js"
 import { appInfo } from "./app.js"

@@ -9,7 +9,7 @@ import type { SolidNativeTestRoot } from "../testing.js"
 import { Text, View } from "../components.js"
 import { flushMutations } from "../runtime.js"
 import { isCI, readPng } from "./test-utils.js"
-import type { StyleDesc } from "@solo/core"
+import type { StyleDesc } from "../core/index.js"
 
 const describeNative = hasNativeTestRenderer ? describe : describe.skip
 const SHOT_DIR = "/tmp/solo-style-shots"

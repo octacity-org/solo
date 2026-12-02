@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest"
 import { createSignal } from "solid-js"
-import { MockNativeRenderer } from "@solo/core"
+import { MockNativeRenderer } from "../core/index.js"
 import { Text, View, VirtualList } from "@solo/solid"
 import type { ScrollController } from "@solo/solid"
 import { mountTest } from "../test-utils.js"

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { MockNativeRenderer } from "@solo/core"
+import { MockNativeRenderer } from "../core/index.js"
 import { selectFiles, selectSavePath, setSoloRenderer } from "@solo/solid"
 
 class DialogRenderer extends MockNativeRenderer {

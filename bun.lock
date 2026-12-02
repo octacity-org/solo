@@ -61,19 +61,6 @@
         "vite": "^7.0.0",
       },
     },
-    "packages/core": {
-      "name": "@solo/core",
-      "version": "0.4.0",
-      "dependencies": {
-        "@solo/native": "workspace:^",
-        "eventsource-parser": "^4.1.0",
-      },
-      "devDependencies": {
-        "@types/node": "^25.3.3",
-        "typescript": "^5.3.0",
-        "vitest": "^4.0.18",
-      },
-    },
     "packages/native": {
       "name": "@solo/native",
       "version": "0.4.0",
@@ -91,8 +78,8 @@
         "@babel/core": "^7",
         "@solidjs/babel-plugin": "2.0.0-rc.21",
         "@solidjs/universal": "2.0.0-rc.21",
-        "@solo/core": "workspace:^",
         "@solo/native": "workspace:^",
+        "eventsource-parser": "^4.1.0",
         "solid-js": "2.0.0-rc.21",
       },
       "devDependencies": {
@@ -428,8 +415,6 @@
     "@solidjs/signals": ["@solidjs/signals@2.0.0-rc.21", "", {}, "sha512-F1TUMO/nd1XC//+tcaWxibOOgXBHQGmNQnAeiDnpLh+1smnlwIgKF6pc20evlyfQwqf0gP6rH4sNEqCPBNcpgg=="],
 
     "@solidjs/universal": ["@solidjs/universal@2.0.0-rc.21", "", { "peerDependencies": { "solid-js": "^2.0.0-rc.21" } }, "sha512-XJOdoMcsl1Dp+v92pXZ2ooBZZCqRCO3y/5cAACf34wQzaJDS9qUPM5tO9XBCIJc+YEDBwKDqckNDmG9tTnYe+w=="],
-
-    "@solo/core": ["@solo/core@workspace:packages/core"],
 
     "@solo/native": ["@solo/native@workspace:packages/native"],
 

@@ -5,7 +5,7 @@
 /// Keep the two modules' exports identical.
 
 import type { SoloRenderer } from "@solo/native"
-import { InProcessBackend, liveRendererAsTest, serveAutomationStdio } from "@solo/core/automation"
+import { InProcessBackend, liveRendererAsTest, serveAutomationStdio } from "./core/automation/index.js"
 
 /** Main thread: whether stdin is a TTY, for an app Worker, whose own stdin has no TTY flag. */
 export function stdinIsTTY(): boolean {

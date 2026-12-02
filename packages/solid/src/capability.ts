@@ -1,4 +1,4 @@
-import type { NativeRenderer } from "@solo/core"
+import type { NativeRenderer } from "./core/index.js"
 
 /**
  * `renderer[method]` bound to the renderer. Throws "This renderer does not

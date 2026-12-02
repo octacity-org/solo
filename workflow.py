@@ -170,7 +170,6 @@ def check(stage):
         # feature that release bindings leave out.
         run(ctx, "bun", "run", "build:release:full", cwd=NATIVE)
         restore_generated_bindings(ctx)
-        run(ctx, "bun", "run", "build", cwd="packages/core")
         run(ctx, "bun", "run", "build", cwd="packages/solid")
         run(ctx, "bun", "run", "build:automation", cwd="examples/tasks")
         run(
@@ -209,7 +208,6 @@ def check(stage):
             "--lib", "open_urls::", cwd=NATIVE,
         )  # fmt: skip
         load_binding(ctx, "win32-x64-msvc")
-        run(ctx, "bun", "run", "build", cwd="packages/core")
         run(ctx, "bun", "run", "build", cwd="packages/solid")
         run(ctx, "bun", "run", "build:automation", cwd="examples/tasks")
         run(ctx, "bun", "run", "test", cwd="examples/tasks")
@@ -231,12 +229,10 @@ def check(stage):
         # Default features include test-support (TestGpuixRenderer); this also
         # builds the solo-context-menu helper.
         run(ctx, "bun", "run", "build", "--target", "aarch64-apple-darwin", cwd=NATIVE)
-        run(ctx, "bun", "run", "test", cwd="packages/core")
         run(
             ctx, "cargo", "nextest", "run", "--locked",
             "--manifest-path", f"{NATIVE}/context-menu-host/Cargo.toml",
         )  # fmt: skip
-        run(ctx, "bun", "run", "build", cwd="packages/core")
         run(
             ctx, "cargo", "nextest", "run", "--locked", "--features", "test-support",
             "--lib", "--test", "layout_probe", cwd=NATIVE,

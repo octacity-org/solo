@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest"
-import { SchemaError, v, type Infer, type Schema } from "../automation/schema.js"
+import { SchemaError, v, type Infer, type Schema } from "../core/automation/schema.js"
 
 function failure(run: () => unknown): SchemaError {
   try {
