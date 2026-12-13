@@ -494,6 +494,28 @@ describe("tasks app automation", () => {
     expect(current).toBe(expected)
   }
 
+  it("plays the system alert sound via beep() with a window open", async () => {
+    const app = await launchTasksApp()
+    try {
+      const beepBtn = app.getByTestId("beep-btn")
+      await beepBtn.waitFor({ timeoutMs: 15_000 })
+      const status = app.getByTestId("beep-status")
+      expect(await status.textContent()).toBe("idle")
+
+      await beepBtn.click()
+
+      const deadline = Date.now() + 10_000
+      let text = await status.textContent()
+      while (Date.now() < deadline && text === "idle") {
+        await new Promise((r) => setTimeout(r, 50))
+        text = await status.textContent()
+      }
+      expect(text).toBe("ok")
+    } finally {
+      await app.close()
+    }
+  }, 30_000)
+
   it("opens a secondary window, clicks into it, toggles window state, and handles guarded close", async () => {
     const app = await launchTasksApp()
     try {
