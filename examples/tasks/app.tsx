@@ -17,6 +17,7 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js"
 import { createStore } from "solid-js"
 import {
   createContextMenu,
+  registerApplicationCommand,
   View,
   Text,
   Button,
@@ -176,6 +177,18 @@ function TaskRow(props: {
       </div>
     </div>
   )
+}
+
+function RefreshCommand(props: { enabled: () => boolean; onRun: () => void }) {
+  registerApplicationCommand({
+    id: "tasks.refresh",
+    label: "Refresh Tasks",
+    shortcut: "cmd-r",
+    menu: "Tasks",
+    enabled: props.enabled,
+    run: props.onRun,
+  })
+  return null
 }
 
 function StatsWindow(props: {
@@ -391,6 +404,9 @@ export function TasksApp() {
     }
   })
   const [menuStatus, setMenuStatus] = createSignal("idle")
+  const [commandCount, setCommandCount] = createSignal(0)
+  const [commandEnabled, setCommandEnabled] = createSignal(true)
+  const [commandMounted, setCommandMounted] = createSignal(true)
   const [filter, setFilter] = createSignal<Filter>("all")
   const visibleTasks = createMemo(() => {
     const show = filter()
@@ -513,6 +529,12 @@ export function TasksApp() {
       }}
     >
       {/* Header */}
+      <Show when={commandMounted()}>
+        <RefreshCommand
+          enabled={commandEnabled}
+          onRun={() => setCommandCount((count) => count + 1)}
+        />
+      </Show>
       <View
         style={{
           display: "flex",
@@ -643,6 +665,53 @@ export function TasksApp() {
       <Text testId="query-selection" style={{ fontSize: 12, color: "#a6adc8" }}>
         {`Selection ${querySelection()}`}
       </Text>
+      <View
+        style={{
+          display: "flex",
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          marginTop: 4,
+        }}
+      >
+        <Text testId="cmd-status" style={{ fontSize: 12, color: "#a6adc8" }}>
+          {`count:${commandCount()} enabled:${commandEnabled()} mounted:${commandMounted()}`}
+        </Text>
+        <div
+          testId="toggle-cmd-enabled"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            paddingLeft: 8,
+            paddingRight: 8,
+            paddingTop: 2,
+            paddingBottom: 2,
+            borderRadius: 4,
+            backgroundColor: "#313244",
+            cursor: "pointer",
+          }}
+          onClick={() => setCommandEnabled((v) => !v)}
+        >
+          <Text style={{ color: "#cdd6f4", fontSize: 11 }}>Toggle Cmd</Text>
+        </div>
+        <div
+          testId="toggle-cmd-mounted"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            paddingLeft: 8,
+            paddingRight: 8,
+            paddingTop: 2,
+            paddingBottom: 2,
+            borderRadius: 4,
+            backgroundColor: "#313244",
+            cursor: "pointer",
+          }}
+          onClick={() => setCommandMounted((v) => !v)}
+        >
+          <Text style={{ color: "#cdd6f4", fontSize: 11 }}>Mount Cmd</Text>
+        </div>
+      </View>
     </View>
   )
 }
