@@ -16,6 +16,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js"
 import { createStore } from "solid-js"
 import {
+  beep,
   createContextMenu,
   View,
   Text,
@@ -391,6 +392,15 @@ export function TasksApp() {
     }
   })
   const [menuStatus, setMenuStatus] = createSignal("idle")
+  const [beepStatus, setBeepStatus] = createSignal("idle")
+  const triggerBeep = () => {
+    try {
+      beep()
+      setBeepStatus("ok")
+    } catch (err) {
+      setBeepStatus(`error: ${String(err)}`)
+    }
+  }
   const [filter, setFilter] = createSignal<Filter>("all")
   const visibleTasks = createMemo(() => {
     const show = filter()
@@ -526,6 +536,9 @@ export function TasksApp() {
         <Text testId="menu-status" style={{ fontSize: 12, color: "#a6adc8" }}>
           {menuStatus()}
         </Text>
+        <Text testId="beep-status" style={{ fontSize: 12, color: "#a6adc8" }}>
+          {beepStatus()}
+        </Text>
         <View style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Select
             options={FILTERS}
@@ -535,6 +548,24 @@ export function TasksApp() {
             style={{ minWidth: 100 }}
             testId="filter-select"
           />
+          <div
+            testId="beep-btn"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              paddingLeft: 10,
+              paddingRight: 10,
+              paddingTop: 4,
+              paddingBottom: 4,
+              borderRadius: 5,
+              backgroundColor: "#313244",
+              cursor: "pointer",
+              hover: { backgroundColor: "#45475a" },
+            }}
+            onClick={triggerBeep}
+          >
+            <Text style={{ color: "#cdd6f4", fontSize: 13 }}>Beep</Text>
+          </div>
           <div
             testId="open-secondary-window"
             style={{
