@@ -442,11 +442,13 @@ pub(crate) fn replace_application_commands(
         cx.on_action(|_: &Quit, cx| cx.quit());
         // The primary command modifier quits: Command on macOS, Control
         // elsewhere, matching how command shortcuts are parsed above.
+        // `KeyBinding::new` uses `Keystroke::parse`, which requires explicit
+        // modifiers rather than `secondary-`.
         bindings.push(gpui::KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-q"
             } else {
-                "secondary-q"
+                "ctrl-q"
             },
             Quit,
             None,
