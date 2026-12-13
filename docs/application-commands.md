@@ -2,8 +2,7 @@
 
 Register application commands through `@solo/solid`, inside a Solid component.
 Commands belong to that component's owner and are removed when it unmounts.
-They work on macOS and Linux. Windows builds use the same UI-thread path but
-are untested.
+They work on macOS, Linux, and Windows.
 
 ```tsx
 import { createSignal } from "solid-js"
@@ -36,8 +35,8 @@ just as for a button callback.
 - `id` must be unique among registered commands. Duplicate registration throws;
   it never replaces someone else's handler. An ID can be reused after disposal.
 - `label` is the native menu label. `menu` is an optional top-level menu name.
-  Linux has no global menu bar, so `menu` only groups commands for macOS; the
-  shortcut remains the way to reach a command there.
+  Linux and Windows have no global menu bar, so `menu` only groups commands for
+  macOS; the shortcut remains the way to reach a command there.
 - `shortcut` is optional. This is an application command, not a system-wide
   hotkey that runs while another application is active.
 - `enabled` defaults to `true`; pass a boolean accessor to update it reactively.
@@ -59,9 +58,10 @@ both emit the same application-command event to the Solid callback.
 - Use one chord: `space`, `s`, `h`, `o`, `cmd-r`, or `cmd-option-p`.
   Modifiers can be absent or combined in any order: `cmd`, `ctrl`, `alt`
   (also spelled `option`), and `shift`. `cmd` is the primary command modifier
-  of the platform — Command on macOS, Ctrl on Linux — so `cmd-r` keeps its
-  meaning in an app written for macOS. `super` and `win` name the Super key
-  explicitly; Linux desktops reserve most Super chords for the shell.
+  of the platform — Command on macOS, Ctrl on Linux and Windows — so `cmd-r`
+  keeps its meaning in an app written for macOS. `super` and `win` name the
+  Super/Windows key explicitly; Linux desktops reserve most Super chords for
+  the shell.
   `secondary` is accepted as an explicit spelling of the same modifier.
   Use lowercase letters; uppercase `S` means `shift-s`, not plain `s`.
   Named keys include `space`, `enter`, `escape`, `up`, `down`, `left`, `right`,
@@ -85,9 +85,9 @@ both emit the same application-command event to the Solid callback.
 - Enabled commands take precedence over an element's raw `onKeyDown` handler
   in GPUI controls. Disabled/disposed commands no longer consume that shortcut.
   Ordinary typing, editing bindings, and Tab navigation remain native.
-- On Linux, shortcuts run through GPUI's key bindings and the same focus
-  rules as above. A command whose only reach is a `menu` item cannot be
-  invoked there, because nothing draws the menu.
+- On Linux and Windows, shortcuts run through GPUI's key bindings and the same
+  focus rules as above. A command whose only reach is a `menu` item cannot be
+  invoked there, because nothing draws a global menu bar.
 - WKWebView is an AppKit child view, not part of GPUI's keyboard dispatch tree.
   Give an **unscoped Command-modified** command a `menu` to make its shortcut
   available through the macOS menu key-equivalent path while web content has
@@ -99,10 +99,11 @@ both emit the same application-command event to the Solid callback.
 ## Platforms
 
 macOS installs the commands as menu items and key bindings; a menu click and a
-shortcut emit the same event. Linux installs the commands and their shortcuts
-as GPUI key bindings only, so `enabled` and focus scoping behave the same;
-application commands do not appear in the status-item menu. Windows shares
-that UI-thread path but is untested.
+shortcut emit the same event. Linux and Windows install the commands and their
+shortcuts as GPUI key bindings only, so `enabled`, disposal, and focus scoping
+(including dispatching while a native `<input>` or `<textarea>` has focus)
+behave the same; application commands do not appear in the tray/status-item
+menu.
 
 ## Verification
 

@@ -494,6 +494,69 @@ describe("tasks app automation", () => {
     expect(current).toBe(expected)
   }
 
+  it("dispatches application command shortcuts across focus, enabled state, and disposal", async () => {
+    const app = await launchTasksApp()
+    const shortcut = process.platform === "darwin" ? "cmd-r" : "ctrl-r"
+    try {
+      const status = app.getByTestId("cmd-status")
+      await status.waitFor({ timeoutMs: 15_000 })
+      expect(await status.textContent()).toBe("count:0 enabled:true mounted:true")
+
+      const waitForCmdStatus = async (expected: string) => {
+        const deadline = Date.now() + 10_000
+        let current = await status.textContent()
+        while (Date.now() < deadline && current !== expected) {
+          await new Promise((r) => setTimeout(r, 50))
+          current = await status.textContent()
+        }
+        expect(current).toBe(expected)
+      }
+
+      // 1. Registered shortcut fires its callback in a live window.
+      await app.call("keystrokes", { keys: shortcut })
+      await waitForCmdStatus("count:1 enabled:true mounted:true")
+
+      // 2. Unscoped primary-command shortcut reaches the command while a native
+      //    <input> has focus.
+      const input = app.getByTestId("new-task-input")
+      await input.click()
+      await app.call("keystrokes", { keys: shortcut })
+      await waitForCmdStatus("count:2 enabled:true mounted:true")
+
+      // 3. Same while a native <textarea> has focus.
+      const textarea = app.getByTestId("query-editor")
+      await textarea.click()
+      await app.call("keystrokes", { keys: shortcut })
+      await waitForCmdStatus("count:3 enabled:true mounted:true")
+
+      // 4. Disabling the command suppresses dispatch; re-enabling restores it.
+      const toggleEnabled = app.getByTestId("toggle-cmd-enabled")
+      await toggleEnabled.click()
+      await waitForCmdStatus("count:3 enabled:false mounted:true")
+
+      await app.call("keystrokes", { keys: shortcut })
+      await new Promise((r) => setTimeout(r, 200))
+      expect(await status.textContent()).toBe("count:3 enabled:false mounted:true")
+
+      await toggleEnabled.click()
+      await waitForCmdStatus("count:3 enabled:true mounted:true")
+
+      await app.call("keystrokes", { keys: shortcut })
+      await waitForCmdStatus("count:4 enabled:true mounted:true")
+
+      // 5. Disposing the owner unregisters the command.
+      const toggleMounted = app.getByTestId("toggle-cmd-mounted")
+      await toggleMounted.click()
+      await waitForCmdStatus("count:4 enabled:true mounted:false")
+
+      await app.call("keystrokes", { keys: shortcut })
+      await new Promise((r) => setTimeout(r, 200))
+      expect(await status.textContent()).toBe("count:4 enabled:true mounted:false")
+    } finally {
+      await app.close()
+    }
+  }, 30_000)
+
   it("opens a secondary window, clicks into it, toggles window state, and handles guarded close", async () => {
     const app = await launchTasksApp()
     try {
