@@ -181,8 +181,6 @@ export interface RenderOptions extends WindowOptions {
   renderer?: NativeRenderer
 }
 
-const RENDER_HOST_KEY = "__soloSolidRenderHost"
-
 type RenderSlot = {
   renderer?: NativeRenderer
   root?: Root
@@ -192,12 +190,13 @@ type RenderSlot = {
   windows?: Map<number, () => void>
 }
 
+// A plain property, not Reflect.get(globalThis, key): `bun compile --trim`
+// cannot tell which global a computed read names, so it keeps every Bun and
+// Node API (eval, Bun.build, bun:ffi) in the executable.
+const host = globalThis as typeof globalThis & { __soloSolidRenderHost?: RenderSlot }
+
 function renderSlot(): RenderSlot {
-  const existing = Reflect.get(globalThis, RENDER_HOST_KEY)
-  if (existing) return existing
-  const created: RenderSlot = {}
-  Reflect.set(globalThis, RENDER_HOST_KEY, created)
-  return created
+  return (host.__soloSolidRenderHost ??= {})
 }
 
 /** The native event a guarded window's close request arrives as. */
