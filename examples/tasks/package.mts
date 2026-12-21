@@ -2,9 +2,9 @@
 //
 //   bun package.mts   →  dist/Tasks.app, dist/Tasks.dmg
 //
-// The .app embeds Bun and the native addon (~78 MB). The .dmg uses ULMO
-// (LZMA), the smallest format macOS mounts natively (10.15+): ~23 MB versus
-// ~29 MB as a zip and ~33 MB as hdiutil's default UDZO.
+// The .app embeds Bun and the native addon: ~79 MB with --trim, which drops
+// Bun's command line (Bun 1.5 without it: ~147 MB). The .dmg uses ULMO
+// (LZMA), the smallest format macOS mounts natively (10.15+): ~26 MB.
 import { execFileSync } from "node:child_process"
 import { mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -30,7 +30,7 @@ console.log("[package] bun build --compile")
 mkdirSync(dirname(executable), { recursive: true })
 // index.js is the bootstrap; the app runs in a Worker from index.app.js, and
 // Bun embeds a Worker only when it is listed as an entrypoint.
-run("bun", ["build", "dist/index.js", "dist/index.app.js", "--compile", "--minify", "--outfile", executable])
+run("bun", ["build", "dist/index.js", "dist/index.app.js", "--compile", "--trim", "--minify", "--outfile", executable])
 writeFileSync(join(bundle, "Contents", "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
