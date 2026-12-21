@@ -16,7 +16,7 @@ bun run build:release        # or build:release:full for automation
 cd ../..
 cd examples/tasks
 bun run build
-bun build dist/index.js --compile --outfile SoloTasks
+bun build dist/index.js --compile --trim --outfile SoloTasks
 ```
 
 `bun build --compile` embeds the `.node` addon and Bun's runtime, so the

@@ -67,7 +67,7 @@ github = GitHubActions(
 )
 pipeline = Pipeline(targets=[github])
 
-BUN = BunToolchain(version="1.4.4")
+BUN = BunToolchain(version="1.5.0")
 # The toolchain comes from rust-toolchain.toml. Empty rustflags and
 # build-warnings keep the action from setting RUSTFLAGS="-D warnings" and
 # CARGO_BUILD_WARNINGS=deny; lint policy stays in the crate.

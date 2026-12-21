@@ -470,12 +470,13 @@ with Bun:
 
 ```bash
 vite build
-bun build dist/index.js dist/index.app.js --compile --minify --outfile MyApp
+bun build dist/index.js dist/index.app.js --compile --trim --minify --outfile MyApp
 ```
 
 Both files must be entrypoints, because Bun embeds a Worker only when it is
-listed. The native addon is embedded in the executable.
-[`examples/tasks/package.mts`](examples/tasks/package.mts) goes further and
+listed. The native addon is embedded in the executable. `--trim` leaves out
+Bun's command line, which an app never uses; on Bun 1.5 it about halves the
+executable. [`examples/tasks/package.mts`](examples/tasks/package.mts) goes further and
 produces a signed `.app` and a `.dmg`.
 
 An app can start Workers of its own. Import the Worker's module with
