@@ -163,15 +163,32 @@ pub fn show_all_applications() -> Result<()> {
     }
 }
 
-/// Play the system alert sound: `NSBeep` on macOS, the X11 or Wayland bell of
-/// an open window on Linux.
+#[cfg(target_os = "windows")]
+fn play_windows_beep() {
+    // `MessageBeep` does not require an open window, so Windows matches macOS:
+    // it plays the default alert sound whenever the app is running. Ignore
+    // failures on headless hosts without an audio service, matching GPUI's
+    // `play_system_bell`.
+    let _ = unsafe {
+        windows::Win32::System::Diagnostics::Debug::MessageBeep(
+            windows::Win32::UI::WindowsAndMessaging::MB_OK,
+        )
+    };
+}
+
+/// Play the system alert sound: `NSBeep` on macOS, `MessageBeep(MB_OK)` on
+/// Windows, and the X11 or Wayland bell of an open window on Linux.
 #[napi]
 pub fn beep() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         with_app("beep", |_cx| objc2_app_kit::NSBeep())
     }
-    #[cfg(ui_thread)]
+    #[cfg(target_os = "windows")]
+    {
+        with_app("beep", |_cx| play_windows_beep())
+    }
+    #[cfg(all(ui_thread, not(target_os = "windows")))]
     {
         // The Linux bell belongs to a window's X11 connection or Wayland
         // surface, so it needs one; prefer the window the user is in.
@@ -305,5 +322,12 @@ mod tests {
         assert!(!is_compiled_app(Path::new("/home/me/.bun/bin/bun")));
         assert!(!is_compiled_app(Path::new("/usr/bin/node")));
         assert!(is_compiled_app(Path::new("/opt/solo/SoloTasks")));
+    }
+
+    /// `MessageBeep(MB_OK)` does not require an open window on Windows.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_beep_works_without_a_window() {
+        play_windows_beep();
     }
 }
