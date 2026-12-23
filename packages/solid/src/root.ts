@@ -5,7 +5,7 @@
 
 import { isAbsolute } from "node:path"
 import { SoloRenderer } from "@solo/native"
-import type { EventPayload, WindowOptions } from "@solo/native"
+import type { EventPayload, WindowOptions, WindowPlacement } from "@solo/native"
 import {
   clearEventHandlers,
   handleSoloEvent,
@@ -53,6 +53,12 @@ export interface Root {
   setWindowBackground: (background: WindowBackground) => void
   /** The window's content size in logical pixels. */
   getWindowSize: () => { width: number; height: number }
+  /**
+   * Where the window is: the `x`, `y`, `width`, `height` and `screen` options
+   * that reopen it there. A maximized or fullscreen window reports the
+   * placement it returns to.
+   */
+  getWindowPlacement: () => WindowPlacement
   /** Resize the content to a size in logical pixels, as getWindowSize reports it. */
   resizeWindow: (size: { width: number; height: number }) => void
   /**
@@ -112,6 +118,12 @@ export interface AppWindow {
   setBackground: (background: WindowBackground) => void
   /** The window's content size in logical pixels. */
   size: () => { width: number; height: number }
+  /**
+   * Where the window is: the `x`, `y`, `width`, `height` and `screen` options
+   * that reopen it there. A maximized or fullscreen window reports the
+   * placement it returns to.
+   */
+  placement: () => WindowPlacement
   /** Resize the content to a size in logical pixels, as size() reports it. */
   resize: (size: { width: number; height: number }) => void
   /**
@@ -163,6 +175,11 @@ export interface OpenWindowOptions extends Omit<WindowOptions, "menuBar"> {
   onClose?: () => void
   /** Confirm or cancel closing; close with `close()`. */
   onCloseRequest?: CloseRequestHandler
+  /**
+   * Called when the window moves, resizes, or changes its maximized or
+   * fullscreen state, with what `placement()` returns.
+   */
+  onPlacementChange?: (placement: WindowPlacement) => void
 }
 
 export interface RenderOptions extends WindowOptions {
@@ -177,6 +194,11 @@ export interface RenderOptions extends WindowOptions {
   onEvent?: (event: EventPayload) => void
   /** Confirm or cancel closing the main window; close with `closeWindow()`. */
   onCloseRequest?: CloseRequestHandler
+  /**
+   * Called when the window moves, resizes, or changes its maximized or
+   * fullscreen state, with what `getWindowPlacement()` returns.
+   */
+  onPlacementChange?: (placement: WindowPlacement) => void
   /** Inject a renderer (tests). Defaults to a real SoloRenderer window. */
   renderer?: NativeRenderer
 }
@@ -243,6 +265,8 @@ function windowState(host: NativeRenderer, windowId?: number) {
   const setFullscreen = (value: boolean): void =>
     requireCapability(host, "setWindowFullscreen", "support fullscreen windows")(value, windowId)
   return {
+    placement: () =>
+      requireCapability(host, "getWindowPlacement", "expose the window placement")(windowId),
     enterFullscreen: () => setFullscreen(true),
     exitFullscreen: () => setFullscreen(false),
     toggleFullscreen: () => setFullscreen(!fullscreen()),
@@ -355,7 +379,7 @@ export function render(code: () => SolidElement, options: RenderOptions = {}): R
   resetIdCounter()
   clearEventHandlers()
 
-  let disposeTree: () => void = mount(code, host)
+  let disposeTree: () => void = mount(code, host, options.onPlacementChange)
   setMainCloseGuard(slot, host, options.onCloseRequest)
   const state = windowState(host)
   slot.root = {
@@ -389,6 +413,7 @@ export function render(code: () => SolidElement, options: RenderOptions = {}): R
     minimizeWindow: state.minimize,
     setWindowBackground: state.setBackground,
     getWindowSize: () => requireCapability(host, "getWindowSize", "expose the window size")(),
+    getWindowPlacement: state.placement,
     resizeWindow: state.resize,
     setTabbingIdentifier: state.setTabbingIdentifier,
     toggleTabOverview: state.toggleTabOverview,
@@ -410,11 +435,11 @@ export function openWindow(code: () => SolidElement, options: OpenWindowOptions 
   const host = renderSlot().renderer
   if (!host) throw new Error("Call render() before openWindow()")
   const open = requireCapability(host, "openWindow", "support multiple windows")
-  const { onClose, onCloseRequest, ...windowOptions } = options
+  const { onClose, onCloseRequest, onPlacementChange, ...windowOptions } = options
   const guard = onCloseRequest
     ? requireCapability(host, "setWindowCloseGuard", "support close requests")
     : undefined
-  const { rootId, dispose } = mountWindowRoot(code)
+  const { rootId, dispose } = mountWindowRoot(code, onPlacementChange)
   try {
     open(rootId, windowOptions)
   } catch (error) {
@@ -519,6 +544,7 @@ export function openWindow(code: () => SolidElement, options: OpenWindowOptions 
       assertOpen("measure")
       return requireCapability(host, "getWindowSize", "expose the window size")(rootId)
     },
+    placement: whileOpen("locate", state.placement),
     resize: whileOpen("resize", state.resize),
     setTabbingIdentifier: whileOpen("change", state.setTabbingIdentifier),
     toggleTabOverview: whileOpen("show the tabs of", state.toggleTabOverview),

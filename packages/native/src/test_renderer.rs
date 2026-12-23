@@ -908,6 +908,16 @@ impl TestSoloRenderer {
         })
     }
 
+    /// Where the main window, or the window `window_id`, is.
+    #[napi]
+    pub fn get_window_placement(
+        &self,
+        window_id: Option<f64>,
+    ) -> Result<crate::renderer::WindowPlacement> {
+        let root = window_id.map(to_element_id).transpose()?;
+        in_view(root, |view, window, cx| view.window_placement(window, cx))
+    }
+
     /// JSON array of the trees of the windows opened with `openWindow`.
     #[napi]
     pub fn get_window_automation_trees(&self) -> Result<String> {

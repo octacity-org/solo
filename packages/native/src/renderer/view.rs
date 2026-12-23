@@ -228,6 +228,7 @@ pub(crate) struct SoloView {
     /// guarded tab's handler declines (`declineWindowClose`).
     #[cfg_attr(not(ui_thread), allow(dead_code))]
     close_pending: std::cell::Cell<bool>,
+    pub(super) placement: super::placement::PlacementTracker,
 }
 
 impl SoloView {
@@ -260,6 +261,7 @@ impl SoloView {
             quit_hook: None,
             titlebar_hidden: false,
             close_pending: std::cell::Cell::new(false),
+            placement: Default::default(),
         }
     }
 
@@ -1099,6 +1101,8 @@ impl gpui::Render for SoloView {
                 async {}
             }));
         }
+
+        self.track_placement(window, cx);
 
         // The document marker and the app's title both feed this one, so a
         // `setTitle` while the document is edited keeps the marker.

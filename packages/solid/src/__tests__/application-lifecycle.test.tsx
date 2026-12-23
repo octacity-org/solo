@@ -1,6 +1,6 @@
 import { handleSoloEvent, MockNativeRenderer } from "../core/index.js"
 import type { MockElement } from "../core/index.js"
-import type { WindowOptions } from "@solo/native"
+import type { WindowOptions, WindowPlacement } from "@solo/native"
 import { createSignal } from "solid-js"
 import { describe, expect, it } from "vitest"
 import { openWindow, render, Text } from "@solo/solid"
@@ -196,6 +196,11 @@ class WindowsRenderer extends MockNativeRenderer {
     return { width: 320, height: 200 }
   }
 
+  getWindowPlacement(windowId?: number): WindowPlacement {
+    this.calls.push(["placement", windowId])
+    return { x: 10, y: 20, width: 320, height: 200, maximized: false, fullscreen: false }
+  }
+
   text(id: number): string {
     const flatten = (element: MockElement | undefined): string =>
       (element?.text ?? "") + (element?.children ?? []).map((child) => flatten(this.getElement(child))).join("")
@@ -227,6 +232,37 @@ describe("openWindow", () => {
       expect(renderer.calls.at(-1)).toEqual(["size", window.id])
       root.unmount()
     })
+  })
+
+  it("reads each window's placement and reports its changes to that window's handler", () => {
+    const renderer = new WindowsRenderer()
+    const moves: [string, WindowPlacement][] = []
+    const root = render(() => <Text>main</Text>, {
+      renderer,
+      onPlacementChange: (placement) => moves.push(["main", placement]),
+    })
+    const window = openWindow(() => <Text>second</Text>, {
+      onPlacementChange: (placement) => moves.push(["second", placement]),
+    })
+    expect(root.getWindowPlacement()).toMatchObject({ x: 10, y: 20 })
+    expect(renderer.calls.at(-1)).toEqual(["placement", undefined])
+    expect(window.placement()).toMatchObject({ x: 10, y: 20 })
+    expect(renderer.calls.at(-1)).toEqual(["placement", window.id])
+    for (const id of [renderer.rootId!, window.id]) {
+      expect(renderer.getElement(id)?.events.has("windowPlacementChange")).toBe(true)
+    }
+
+    const moved = { x: 1, y: 2, width: 3, height: 4, maximized: true, fullscreen: false }
+    const event = { eventType: "windowPlacementChange", value: JSON.stringify(moved) }
+    handleSoloEvent({ elementId: window.id, ...event } as never)
+    handleSoloEvent({ elementId: renderer.rootId!, ...event } as never)
+    expect(moves).toEqual([["second", moved], ["main", moved]])
+
+    window.close()
+    handleSoloEvent({ elementId: window.id, ...event } as never)
+    expect(moves).toHaveLength(2)
+    expect(() => window.placement()).toThrow("closed window")
+    root.unmount()
   })
 
   it("disposes the window's tree when native reports the window closed", () => {

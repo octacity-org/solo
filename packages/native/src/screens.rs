@@ -74,6 +74,15 @@ pub(crate) fn list(cx: &gpui::App) -> Vec<Screen> {
         .collect()
 }
 
+/// The `getScreens()` id of a connected display.
+pub(crate) fn id_of(display: gpui::DisplayId, cx: &gpui::App) -> Option<String> {
+    cx.displays()
+        .iter()
+        .enumerate()
+        .find(|(_, candidate)| candidate.id() == display)
+        .map(|(index, candidate)| screen_id(candidate.as_ref(), index))
+}
+
 /// The connected display whose id is `screen`, if any.
 pub(crate) fn find(screen: &str, cx: &gpui::App) -> Option<gpui::DisplayId> {
     cx.displays()

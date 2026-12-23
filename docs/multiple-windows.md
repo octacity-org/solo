@@ -27,7 +27,7 @@ render(() => <Button onClick={showInspector}>Inspect</Button>, { title: "Editor"
 Every window belongs to one renderer, so signals, stores and context-free
 modules are shared: a signal write repaints each window that reads it, in the
 same batch. `openWindow` takes the window options of `render()` (`title`,
-`width`, `height`, …) except `menuBar`, plus `onClose` and `onCloseRequest`.
+`width`, `height`, …) except `menuBar`, plus `onClose`.
 
 The returned `AppWindow` controls that window:
 
@@ -44,6 +44,7 @@ The returned `AppWindow` controls that window:
 | `minimize()` | minimizes the window into the Dock |
 | `setBackground(background)` | `"opaque"`, `"transparent"` or `"blurred"` |
 | `size()` | the content size in logical pixels, read from the live window |
+| `placement()` | the position, content size and screen; see [Position](#position) |
 | `resize({ width, height })` | sets the content size `size()` reports |
 | `setTabbingIdentifier(identifier)`, `toggleTabOverview()` | window tabs; see [Window tabs](#window-tabs) |
 | `setDocumentEdited(edited)`, `setDocumentPath(path)` | unsaved-changes marker and title-bar file icon; see [Document windows](#document-windows) |
@@ -66,6 +67,9 @@ titlebar options, `render()` and `openWindow()` accept:
 | `tabbingIdentifier` | none | windows sharing an identifier can merge into native tabs; see [Window tabs](#window-tabs) |
 | `useDisplayP3` | `false` | render in the Display P3 color space |
 | `screen` | the main screen | open on this screen, an `id` from `getScreens()` |
+| `x`, `y` | centered | the window's top-left corner on that screen; see [Position](#position) |
+| `onCloseRequest` | none | decide whether the window closes; see [Close requests](#close-requests) |
+| `onPlacementChange` | none | called when the window moves or resizes; see [Position](#position) |
 
 With `focus: false` or `show: false` Solo neither activates the application
 nor brings the window forward, so the window opens without taking focus from
@@ -102,7 +106,8 @@ another.
 On Wayland the id is the output's UUID. On X11 it follows the X server's root
 order, which is stable for that server and survives app restarts.
 
-A window opens centered in the visible area of its screen. An `id` that no
+Without `x` and `y` a window opens centered in the visible area of its
+screen. An `id` that no
 connected screen has makes `render()` or `openWindow()` throw, so check a
 stored id against `getScreens()` first, as above. A main window reopened later
 (a menu-bar app's Open, after its screen was disconnected) falls back to the
@@ -122,6 +127,57 @@ const stop = onScreensChanged(() => {
 })
 ```
 
+## Position
+
+`getWindowPlacement()` and an `AppWindow`'s `placement()` say where a window
+is. Its `x`, `y`, `width`, `height` and `screen` are window options, so
+passing them back reopens the window in the same place:
+
+```tsx
+import { getScreens, render } from "@solo/solid"
+
+const saved = loadPlacement() // your app's storage
+const connected = getScreens().some((screen) => screen.id === saved?.screen)
+
+const root = render(() => <App />, {
+  title: "Editor",
+  ...(saved && connected && {
+    x: saved.x,
+    y: saved.y,
+    width: saved.width,
+    height: saved.height,
+    screen: saved.screen,
+  }),
+  onPlacementChange: savePlacement,
+})
+if (saved?.maximized) root.maximizeWindow()
+```
+
+| field | meaning |
+|---|---|
+| `x`, `y` | the window's top-left corner, titlebar included, from its screen's top-left corner: the coordinates of `getScreens()` |
+| `width`, `height` | the content size, as `getWindowSize()` reports it |
+| `screen` | the `id` of the window's screen |
+| `maximized`, `fullscreen` | the window's state |
+
+- While a window is maximized or fullscreen, the position and size are the
+  ones it returns to.
+- `onPlacementChange` runs for every step of a drag, so delay slow work such
+  as writing a file. It is a `render()` and `openWindow()` option.
+- `x` and `y` go together; one without the other throws. They are relative to
+  `screen`, or to the main screen without it.
+- A window whose top edge could not be reached with the mouse is moved into
+  the screen's visible area, for example after the screen became smaller. A
+  window left partly off screen keeps its position.
+- A main window reopened with `showWindow()` opens at its options again, not
+  where it was closed.
+- On X11 positions are those of the window's content, without the window
+  manager's titlebar, and the manager has the last word on a new window's
+  position. Tiling managers ignore it.
+- Wayland does not let an application read or choose a window's position.
+  `x` and `y` are ignored there and missing from the placement; the size and
+  state still work.
+
 ## Window state
 
 Fullscreen, minimizing, the background and the size can change while a
@@ -134,6 +190,7 @@ controls its own:
 | `minimizeWindow()` | `minimize()` |
 | `setWindowBackground(background)` | `setBackground(background)` |
 | `getWindowSize()`, `resizeWindow({ width, height })` | `size()`, `resize({ width, height })` |
+| `getWindowPlacement()` | `placement()` |
 | `toggleWindowMaximized()`, `isWindowMaximized()` | `toggleMaximized()`, `maximize()`, `restore()`, `isMaximized()` |
 | `showCharacterPalette()` | the same name |
 
@@ -421,8 +478,6 @@ as it does on macOS, with these differences:
 ## Limits
 
 - Secondary window opening, cross-window state, resizing, maximize, fullscreen, and guarded close requests are tested on macOS, Windows, and Linux (headless Xvfb CI verifies resizing and close; window managers handle maximize and fullscreen).
-- New windows open centered on their screen; there is no option for an
-  exact position yet.
 - File dialogs, the debug overlay, screenshots and clock control in the
   automation protocol use the main window.
 
