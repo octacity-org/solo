@@ -2,10 +2,15 @@
 
 `<webview>` embeds a real web view inside a Solo window: a WKWebView on
 macOS, a WebKitGTK window on Linux/X11. Solo owns layout; the web engine
-owns pixels and input. The view sits above GPUI's surface in the window's
-own X child (or NSView subtree) and is positioned from GPUI's layout bounds
-during each paint — window resizes and sibling-driven reflows move it
-automatically.
+owns pixels and input. The view follows the element's layout, so window
+resizes and sibling-driven reflows move it automatically.
+
+On macOS the page is part of the window's content: elements painted after the
+`<webview>` appear over it and get their own mouse input. A `Popover`,
+`Select`, `Tooltip` or `Dialog` works over a page like anywhere else. On Linux
+and Windows the page is a child window above everything Solo paints, so it
+covers such elements; lay them out beside the page there, or unmount it while
+they are open.
 
 ```tsx
 import { View } from "@solo/solid"
@@ -32,12 +37,24 @@ function Pane() {
 
 The view sends `navigation`, `load` and `loadError` events with the URL, as
 on macOS. Solo's host installs a controller the app can also drive directly
-(`ready()`, `evaluateJavaScript(script)`, `allowNavigation(id)` /
+(`ready()`, `focus()`, `evaluateJavaScript(script)`, `allowNavigation(id)` /
 `cancelNavigation(id)`) — see `packages/solid/src/webview.ts`.
+
+## Mouse and keyboard (macOS)
+
+- Over the uncovered page the mouse belongs to the page. Elements around the
+  `<webview>`, including its ancestors, get no mouse events there, except that
+  `onMouseDownOutside` still fires, so a click on the page closes a popover.
+- A page gets the keyboard when the user clicks into it, or when the app calls
+  `focus()` on the controller. It cannot take the keyboard itself: `autofocus`
+  and a script's `element.focus()` choose which field gets the keys once the
+  page has them. `focus()` throws on Linux and Windows.
+- While the page has the keyboard, application command shortcuts with a
+  modifier run before the page sees the key. All other keys go to the page.
 
 ## Platform support
 
-- macOS: WKWebView as an AppKit subview.
+- macOS: WKWebView, attached through GPUI's native views.
 - Windows: Microsoft Edge WebView2 (Chromium-based) child view attached directly
   to GPUI's Win32 HWND. Uses the system-installed Evergreen WebView2 Runtime
   (pre-installed on modern Windows 10 and 11). If the runtime is absent, reports

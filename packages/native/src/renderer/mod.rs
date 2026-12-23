@@ -44,7 +44,7 @@ mod decorations;
 mod styles;
 mod view;
 mod placement;
-mod pointer;
+pub(crate) mod pointer;
 mod virtual_list;
 
 pub(crate) use batch::*;

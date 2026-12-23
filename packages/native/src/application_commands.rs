@@ -162,6 +162,18 @@ struct InvokeCommand {
 
 gpui::actions!(solo_commands, [Quit]);
 
+/// Key context that enables the command bindings. Only a focused native view
+/// sets it: elsewhere [`dispatch_shortcut`] handles the keys, and the bindings
+/// are menu accelerator metadata.
+pub(crate) const NATIVE_MENU_CONTEXT: &str = "SoloNativeMenu";
+
+/// Runs command shortcuts and Quit before `view` sees their keys.
+#[cfg(target_os = "macos")]
+pub(crate) fn reserve_shortcuts(view: &gpui::NativeView) {
+    view.reserve_action::<InvokeCommand>();
+    view.reserve_action::<Quit>();
+}
+
 struct CommandState {
     commands: Vec<ParsedApplicationCommand>,
     callback: Option<crate::renderer::EventCallback>,
@@ -396,10 +408,11 @@ pub(crate) fn replace_application_commands(
                         Box::new(InvokeCommand {
                             id: command.command.id.clone(),
                         }),
-                        // Menu accelerator metadata only. Solo handles keyboard
-                        // events below, where focus and is_held are available.
+                        // Outside a native view these are menu accelerator
+                        // metadata: Solo handles keyboard events below, where
+                        // focus and is_held are available.
                         Some(std::rc::Rc::new(
-                            gpui::KeyBindingContextPredicate::parse("SoloNativeMenu")
+                            gpui::KeyBindingContextPredicate::parse(NATIVE_MENU_CONTEXT)
                                 .map_err(|e| Error::from_reason(e.to_string()))?,
                         )),
                         false,

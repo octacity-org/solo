@@ -10,13 +10,17 @@
 //! is over the element, unless something painted over the element from
 //! outside its subtree blocks it.
 //!
+//! A native view on macOS (`<webview>`) gets the mouse only while its own hitbox
+//! is the topmost one, so the second hitbox leaves out the native views in the
+//! subtree: over a page, the pointer is the page's.
+//!
 //! Every listener runs for the whole window and checks that hitbox. Bubble
 //! listeners run in reverse paint order, innermost first; each mouse event
 //! type goes to the first element that listens for it, as `drop` does.
 //! Hover, `mouseEnter`/`mouseLeave`, active styles and the cursor apply to
 //! every element under the pointer.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
@@ -35,6 +39,70 @@ thread_local! {
     /// the left-button release wherever the pointer is, and no other element
     /// gets them until the release.
     static CAPTURED: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+thread_local! {
+    /// Where native views are in the frame being laid out, in prepaint order.
+    static NATIVE_VIEWS: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Forget the previous frame's native views.
+pub(crate) fn begin_frame() {
+    NATIVE_VIEWS.with_borrow_mut(Vec::clear);
+}
+
+/// Fills its parent, and records that a native view takes the mouse there.
+#[cfg(target_os = "macos")]
+pub(crate) fn native_view_tracker() -> impl IntoElement {
+    gpui::canvas(
+        |bounds, window, _| {
+            let visible = bounds.intersect(&window.content_mask().bounds);
+            if !visible.is_empty() {
+                NATIVE_VIEWS.with_borrow_mut(|views| views.push(visible));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// What is left of `area` without `holes`, as rectangles that don't overlap.
+fn without(area: Bounds<Pixels>, holes: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
+    let mut parts = vec![area];
+    for hole in holes {
+        parts = parts
+            .into_iter()
+            .flat_map(|part| {
+                let cut = part.intersect(hole);
+                if cut.is_empty() {
+                    return vec![part];
+                }
+                let rect = |left, top, right, bottom| {
+                    Bounds::from_corners(gpui::point(left, top), gpui::point(right, bottom))
+                };
+                vec![
+                    rect(part.left(), part.top(), part.right(), cut.top()),
+                    rect(part.left(), cut.bottom(), part.right(), part.bottom()),
+                    rect(part.left(), cut.top(), cut.left(), cut.bottom()),
+                    rect(cut.right(), cut.top(), part.right(), cut.bottom()),
+                ]
+            })
+            .filter(|part| !part.is_empty())
+            .collect();
+    }
+    parts
+}
+
+/// The area a [`PointerTarget`] listens in: one hitbox, or several around the
+/// native views inside it.
+#[derive(Clone)]
+pub(crate) struct Area(Rc<[Hitbox]>);
+
+impl Area {
+    fn is_hovered(&self, window: &Window) -> bool {
+        self.0.iter().any(|hitbox| hitbox.is_hovered(window))
+    }
 }
 
 const DOWN: u8 = 1;
@@ -140,7 +208,7 @@ impl PointerTarget {
         }
     }
 
-    fn listen(&self, hitbox: &Hitbox, window: &mut Window) {
+    fn listen(&self, hitbox: &Area, window: &mut Window) {
         let view = window.current_view();
         let spec = &self.spec;
 
@@ -320,7 +388,7 @@ fn emit_hover(spec: &PointerSpec, hovered: bool) {
 
 impl gpui::Element for PointerTarget {
     type RequestLayoutState = ();
-    type PrepaintState = Option<Hitbox>;
+    type PrepaintState = Option<Area>;
 
     /// None, so the div keeps the element path it has without the wrapper.
     fn id(&self) -> Option<ElementId> {
@@ -359,9 +427,16 @@ impl gpui::Element for PointerTarget {
         _request_layout: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<Hitbox> {
+    ) -> Option<Area> {
+        let views_before = NATIVE_VIEWS.with_borrow(Vec::len);
         self.inner.prepaint(window, cx);
-        Some(window.insert_hitbox(bounds, HitboxBehavior::Normal))
+        let parts = NATIVE_VIEWS.with_borrow(|views| without(bounds, &views[views_before..]));
+        Some(Area(
+            parts
+                .into_iter()
+                .map(|part| window.insert_hitbox(part, HitboxBehavior::Normal))
+                .collect(),
+        ))
     }
 
     fn paint(
@@ -370,7 +445,7 @@ impl gpui::Element for PointerTarget {
         _inspector_id: Option<&gpui::InspectorElementId>,
         _bounds: Bounds<Pixels>,
         _request_layout: &mut (),
-        hitbox: &mut Option<Hitbox>,
+        hitbox: &mut Option<Area>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -385,10 +460,47 @@ impl gpui::Element for PointerTarget {
             // Registered before the subtree paints, so a descendant's own
             // cursor wins where it is hovered.
             if let Some(cursor) = self.div().style().mouse_cursor {
-                window.set_cursor_style(cursor, hitbox);
+                for part in hitbox.0.iter() {
+                    window.set_cursor_style(cursor, part);
+                }
             }
             self.listen(hitbox, window);
         }
         self.inner.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(
+            gpui::point(gpui::px(x), gpui::px(y)),
+            gpui::size(gpui::px(width), gpui::px(height)),
+        )
+    }
+
+    #[test]
+    fn an_area_leaves_out_the_native_views_in_it() {
+        let area = rect(0., 0., 100., 100.);
+        assert_eq!(without(area, &[]), vec![area]);
+        assert_eq!(without(area, &[rect(200., 0., 10., 10.)]), vec![area]);
+        assert_eq!(without(area, &[rect(-10., -10., 200., 200.)]), vec![]);
+        assert_eq!(
+            without(area, &[rect(0., 40., 100., 100.)]),
+            vec![rect(0., 0., 100., 40.)]
+        );
+
+        let holes = [rect(20., 20., 30., 30.), rect(40., 40., 30., 30.)];
+        let parts = without(area, &holes);
+        for x in 0..100 {
+            for y in 0..100 {
+                let point = gpui::point(gpui::px(x as f32 + 0.5), gpui::px(y as f32 + 0.5));
+                let covering = parts.iter().filter(|part| part.contains(&point)).count();
+                let in_hole = holes.iter().any(|hole| hole.contains(&point));
+                assert_eq!(covering, usize::from(!in_hole), "{point:?}");
+            }
+        }
     }
 }

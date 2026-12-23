@@ -17,6 +17,7 @@ function App() {
   async function focusWebview() {
     try {
       await webview.ready()
+      webview.focus()
       const selector = webStatus() === "INPUT" ? "div" : "input"
       const value = await webview.evaluateJavaScript(`(() => { document.querySelector('${selector}').focus(); return document.activeElement.tagName })()`)
       setWebStatus(String(value))

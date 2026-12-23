@@ -81,6 +81,11 @@ export interface WebviewController {
    * compatible (strings, finite numbers, booleans, null, arrays, or objects).
    */
   evaluateJavaScript(script: string): Promise<WebviewValue>
+  /**
+   * Give the page keyboard input. macOS only: there a page cannot take it with
+   * its own `focus()` calls, only when the user clicks into it or through this.
+   */
+  focus(): void
   /** Resolve a pending navigation request emitted by `onNavigationRequest`. */
   allowNavigation(navigationId: number): void
   /** Cancel a pending navigation request emitted by `onNavigationRequest`. */
@@ -201,6 +206,13 @@ export function createWebviewController(
             reject(error)
           })
       })
+    },
+    focus(): void {
+      if (!mounted) throw new Error("WebView is unmounted")
+      if (process.platform !== "darwin") {
+        throw new Error("Focusing a WebView is only supported on macOS")
+      }
+      requireCapability(renderer, "focusElement", "focus elements")(id)
     },
     allowNavigation(navigationId: number): void {
       if (!mounted) throw new Error("WebView is unmounted")

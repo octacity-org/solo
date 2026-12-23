@@ -251,33 +251,34 @@ token rather than being swallowed by the `UiCommand` channel.
 
 ## Native child views (`<webview>`)
 
-`<webview>` is the one element GPUI cannot paint. The web engine owns its
-surface and composites *above* GPUI, which clears its (Metal) drawable opaquely
-every frame, so anything below it is invisible. On macOS it is a WKWebView
-subview in the window's NSView hierarchy; on Linux/X11 it is a WebKitGTK child
-X window under GPUI's X window, with GTK driven on its own thread. Wayland has
-no way to embed another toolkit's surface, so the placeholder reports an error
-there (WPE is not implemented).
+`<webview>` is the one element GPUI cannot paint: the web engine owns its
+pixels. On macOS the WKWebView is attached through `gpui::NativeView`, which
+composites it beneath GPUI's content, so elements painted later cover it. On
+Linux/X11 it is a WebKitGTK child X window above GPUI's X window, with GTK
+driven on its own thread; on Windows a WebView2 child of GPUI's HWND. Wayland
+has no way to embed another toolkit's surface, so the placeholder reports an
+error there (WPE is not implemented).
 
 ```text
 <webview url=…>
-  → WebviewElement        CustomElement: props, events, destroy
-    → WebviewPlaceholder  gpui::Element: takes layout space
-      → prepaint(bounds)  authoritative post-layout bounds
-        → native_view registry → WKWebView.setFrame:  (macOS)
-                                X child resize        (Linux/X11)
+  → WebviewElement          CustomElement: props, events, destroy
+    macOS:  → gpui::NativeView      placed, clipped and stacked by GPUI
+    others: → WebviewPlaceholder    gpui::Element: takes layout space
+              → prepaint(bounds)    authoritative post-layout bounds
+                → native_view registry → X child resize / SetBounds
 ```
 
-- GPUI owns layout; the platform view owns pixels and input (AppKit on macOS,
-  GTK on Linux). Nothing polls bounds from JS: `prepaint` is inside the
-  redraw that a resize triggers, so reflow is automatic.
-- macOS: the host NSView comes from the public `Window::window_handle()`
-  (`raw-window-handle`), not from GPUI's private `MacWindow` — no fork change.
-- macOS measures window coordinates from the bottom-left and GPUI from the
-  top-left, both in logical points; every frame goes through `to_native_frame`,
-  which is unit tested in `packages/native/src/native_view.rs`. Linux/X11 uses
-  top-left logical pixels and scales to physical pixels for the X child window
-  in `native_view/webview_linux.rs`.
+- GPUI owns layout; the platform view owns pixels and input. Nothing polls
+  bounds from JS, so reflow is automatic.
+- macOS gives the mouse to a native view only while its hitbox is the topmost
+  one. `PointerTarget` inserts its hitbox after its subtree, so it leaves out
+  the native views in it (`NATIVE_VIEWS` in `renderer/pointer.rs`). Any other
+  hitbox inserted after a subtree must do the same.
+- macOS: GPUI decides which native view has the keyboard and refuses a page's
+  own requests. Actions that must run before the page sees a key are reserved
+  in `reserve_shortcuts`.
+- Linux/X11 uses top-left logical pixels and scales to physical pixels for the
+  X child window in `native_view/webview_linux.rs`.
 - New child views implement `NativeViewInstance` and are keyed by Solo element
   ID, so `destroy` (unmount) and `destroy_all` (app quit) are the only two
   cleanup paths.
@@ -289,8 +290,6 @@ there (WPE is not implemented).
 - Flex items cannot shrink below content without explicit min-size 0.
 - `.on_scroll` listeners see every wheel event in the window — always
   position-check before consuming/stopping propagation.
-- A zero-area frame still keeps a WKWebView's web process alive, so
-  `update_frame` hides the view instead of leaving it mounted.
 - GPUI on macOS stops a window's display link while it is occluded, so a
   covered window paints nothing on its own. `invalidate_window` marks the
   NSView as needing display when `window.is_visible()` is false; without that,

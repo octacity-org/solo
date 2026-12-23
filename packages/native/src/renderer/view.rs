@@ -753,6 +753,14 @@ impl SoloView {
         self.reveal_virtual_list_ancestor(id);
         if let Some(handle) = self.focus_handles.get(&id) {
             handle.focus(window, cx);
+            return;
+        }
+        // A web view has GPUI's handle instead of one of Solo's.
+        #[cfg(target_os = "macos")]
+        if let Some(view) =
+            crate::native_view::with_registry(|registry| registry.gpui_view(id, cx))
+        {
+            window.focus(&gpui::Focusable::focus_handle(&view, cx), cx);
         }
     }
 }
@@ -1088,6 +1096,7 @@ impl gpui::Render for SoloView {
     ) -> impl gpui::IntoElement {
         use gpui::IntoElement;
 
+        super::pointer::begin_frame();
         if self.quit_hook.is_none() {
             self.quit_hook = Some(cx.on_app_quit(|view, _cx| {
                 #[cfg(all(not(target_os = "macos"), ui_thread))]

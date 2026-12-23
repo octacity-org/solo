@@ -1,15 +1,15 @@
 //! macOS WKWebView host for Solo's `<webview>` element.
 //!
-//! A WKWebView is an AppKit NSView, not a GPUI element: it cannot be painted
-//! into GPUI's scene, so it is attached to the real NSView hierarchy above
-//! GPUI's opaque Metal surface and positioned from GPUI's layout bounds.
+//! A WKWebView is an AppKit NSView, not a GPUI element. `gpui::NativeView`
+//! puts it beneath the window's GPUI content and shows it through wherever the
+//! element is painted, so GPUI content can cover it.
 //!
-//! GPUI owns layout; WebKit owns rendering and input. Nothing here is driven
-//! from JavaScript.
+//! GPUI owns layout, stacking and visibility; WebKit owns rendering and input.
+//! Nothing here is driven from JavaScript.
 //!
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use block2::RcBlock;
@@ -17,15 +17,15 @@ use futures::channel::oneshot;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::NSView;
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_app_kit::NSColorSpace;
+use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
     WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
     WKNavigationDelegate, WKNavigationType, WKWebView, WKWebViewConfiguration,
 };
 
-use super::{EvaluateReceiver, NativeViewFrame, NativeViewInstance, ReadyReceiver, evaluation_script};
+use super::{EvaluateReceiver, NativeViewInstance, ReadyReceiver, evaluation_script};
 use crate::renderer::{EventCallback, emit_event_full};
 
 // ── Event names ──────────────────────────────────────────────────────
@@ -457,7 +457,7 @@ fn emit_navigation_request(
 
 // ── The native view ──────────────────────────────────────────────────
 
-/// A WKWebView mounted as a child of Solo's GPUI window view.
+/// A WKWebView shown in a Solo window through `gpui::NativeView`.
 pub struct MacWebView {
     element_id: u64,
     callback: Option<EventCallback>,
@@ -465,18 +465,14 @@ pub struct MacWebView {
     /// WebKit holds the navigation delegate weakly, so Solo must keep it
     /// alive for exactly as long as the WKWebView.
     delegate: Option<Retained<SoloNavigationDelegate>>,
-    /// Last frame pushed to AppKit, so layout passes that produce identical
-    /// geometry do not churn `setFrame:`.
-    last_frame: Option<NativeViewFrame>,
+    /// Keeps the view attached to its window. Dropping it detaches the view.
+    attachment: Option<gpui::NativeView>,
     /// Last URL requested. `set_prop` runs every frame, so without this a
     /// single `url` write would reload the page on every render.
     last_url: Option<String>,
     last_html: Option<String>,
     last_base_url: Option<String>,
     last_user_agent: Option<String>,
-    /// Whether the view is currently shown. Driven by frame area: a zero-area
-    /// view keeps a web process alive for nothing, so it is hidden instead.
-    visible: bool,
     evaluations: EvaluationState,
     readiness: SharedReadiness,
     next_evaluation_id: u64,
@@ -485,20 +481,18 @@ pub struct MacWebView {
 impl MacWebView {
     /// Create the host for `element_id`.
     ///
-    /// Nothing is created until [`NativeViewInstance::mount`]; the view is
-    /// built lazily once GPUI can supply a host.
+    /// The WKWebView itself is created by [`MacWebView::attach`].
     pub fn new(element_id: u64, callback: Option<EventCallback>) -> Self {
         Self {
             element_id,
             callback,
             view: None,
             delegate: None,
-            last_frame: None,
+            attachment: None,
             last_url: None,
             last_html: None,
             last_base_url: None,
             last_user_agent: None,
-            visible: true,
             evaluations: Rc::new(RefCell::new(HashMap::new())),
             readiness: Rc::new(RefCell::new(ReadinessState {
                 ready: true,
@@ -506,6 +500,72 @@ impl MacWebView {
             })),
             next_evaluation_id: 1,
         }
+    }
+
+    /// Create the WKWebView and attach it to `window`, hidden until its element
+    /// is painted.
+    pub fn attach(&mut self, window: &mut gpui::Window, cx: &mut gpui::App) {
+        // `WKWebView`, `WKWebViewConfiguration` and `SoloNavigationDelegate`
+        // are main-thread-only. Solo renders on the main thread, so this is a
+        // formality, but it makes the requirement a compile-time one rather
+        // than a WebKit crash.
+        let Some(mtm) = MainThreadMarker::new() else {
+            log::error!("webview: mounted off the main thread, refusing to create a WKWebView");
+            return;
+        };
+        let config: Retained<WKWebViewConfiguration> =
+            unsafe { msg_send![WKWebViewConfiguration::alloc(mtm), init] };
+        let view = unsafe {
+            WKWebView::initWithFrame_configuration(
+                WKWebView::alloc(mtm),
+                CGRect::default(),
+                &config,
+            )
+        };
+        // SAFETY: a new WKWebView is an NSView with no superview, and GPUI
+        // alone decides its frame, visibility and stacking from here on.
+        let attachment =
+            unsafe { gpui::NativeView::new(NonNull::from(&*view).cast(), window, cx) };
+        let attachment = match attachment {
+            Ok(attachment) => attachment,
+            Err(error) => {
+                crate::custom_elements::webview::report_unsupported(
+                    self.element_id,
+                    &self.callback,
+                    &format!("<webview> could not be added to the window: {error:#}"),
+                );
+                return;
+            }
+        };
+        // The app's shortcuts and Quit work whatever the page does with keys.
+        crate::application_commands::reserve_shortcuts(&attachment);
+
+        let delegate = SoloNavigationDelegate::new(
+            mtm,
+            self.element_id,
+            self.callback.clone(),
+            self.evaluations.clone(),
+            self.readiness.clone(),
+        );
+        unsafe {
+            view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        }
+        // Retained here, not just handed to WebKit: the property is weak.
+        self.delegate = Some(delegate);
+        self.attachment = Some(attachment);
+        self.view = Some(view);
+    }
+
+    /// The color WebKit shows behind the page, which it takes from the page.
+    fn page_background(&self) -> Option<gpui::Rgba> {
+        let color = unsafe { self.view.as_ref()?.underPageBackgroundColor() }
+            .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+        Some(gpui::Rgba {
+            r: color.redComponent() as f32,
+            g: color.greenComponent() as f32,
+            b: color.blueComponent() as f32,
+            a: 1.,
+        })
     }
 
     /// Navigate, reusing the existing WKWebView.
@@ -639,82 +699,14 @@ impl MacWebView {
 }
 
 impl NativeViewInstance for MacWebView {
-    fn mount(&mut self, host: *mut c_void) {
-        if self.view.is_some() || host.is_null() {
-            return;
+    fn gpui_view(&self, cx: &mut gpui::App) -> Option<gpui::NativeView> {
+        let attachment = self.attachment.clone()?;
+        // GPUI shows this color for the frame or two in which a moved or
+        // resized view has not caught up with its element.
+        if let Some(color) = self.page_background() {
+            attachment.set_background(color, cx);
         }
-
-        // Everything below is main-thread-only: `WKWebView` and
-        // `WKWebViewConfiguration` are both declared `MainThreadOnly`, and
-        // `SoloNavigationDelegate` has to match `WKNavigationDelegate`. Solo's
-        // `prepaint` runs inside the window's draw on the main thread, so this
-        // is a formality — but `MainThreadMarker` makes the requirement a
-        // compile-time one rather than a WebKit crash.
-        let Some(mtm) = MainThreadMarker::new() else {
-            log::error!("webview: mounted off the main thread, refusing to create a WKWebView");
-            return;
-        };
-
-        // `host` is the GPUIView handed over by Solo's element. Appending the
-        // WKWebView as its subview puts it above GPUI's layer-backed content,
-        // which is what makes it visible at all: GPUI clears its Metal
-        // drawable opaquely every frame, so anything *below* it is hidden.
-        let host: &NSView = unsafe { &*(host as *const NSView) };
-        let frame = self.last_frame.unwrap_or_default();
-        let config: Retained<WKWebViewConfiguration> =
-            unsafe { msg_send![WKWebViewConfiguration::alloc(mtm), init] };
-        let view = unsafe {
-            WKWebView::initWithFrame_configuration(
-                WKWebView::alloc(mtm),
-                native_rect(frame),
-                &config,
-            )
-        };
-
-        let delegate = SoloNavigationDelegate::new(
-            mtm,
-            self.element_id,
-            self.callback.clone(),
-            self.evaluations.clone(),
-            self.readiness.clone(),
-        );
-        unsafe {
-            view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        }
-        // Retained here, not just handed to WebKit: the property is weak.
-        self.delegate = Some(delegate);
-
-        view.setHidden(!self.visible);
-        host.addSubview(&view);
-        self.view = Some(view);
-
-        // Content set before the view existed still has to load.
-        if let Some(html) = self.last_html.clone() {
-            self.load_html(&html, self.last_base_url.as_deref());
-        } else if let Some(url) = self.last_url.clone() {
-            self.load_url(&url);
-        }
-    }
-
-    fn update_frame(&mut self, frame: NativeViewFrame) {
-        if self.last_frame == Some(frame) {
-            return;
-        }
-        self.last_frame = Some(frame);
-
-        // A zero-area view keeps compositing layers alive for a web process
-        // that shows nothing, so hide rather than leave it mounted.
-        let renderable = frame.is_renderable();
-        if renderable != self.visible {
-            self.visible = renderable;
-            if let Some(view) = self.view.as_ref() {
-                view.setHidden(!renderable);
-            }
-        }
-
-        if let Some(view) = self.view.as_ref() {
-            view.setFrame(native_rect(frame));
-        }
+        Some(attachment)
     }
 
     fn set_content(&mut self, key: &str, value: Option<&str>) {
@@ -886,36 +878,17 @@ impl NativeViewInstance for MacWebView {
         if let Some(delegate) = self.delegate.as_ref() {
             cancel_pending_navigation(&delegate.ivars().navigation);
         }
-        if let Some(view) = self.view.take() {
-            view.removeFromSuperview();
-        }
+        // Dropping the last handle takes the view out of its window.
+        self.attachment = None;
+        self.view = None;
         // Dropping the delegate last: the WKWebView holds it weakly, so it must
         // stay alive until the view is gone. Both `Retained`s drop here.
         self.delegate = None;
         self.callback = None;
-        self.last_frame = None;
         self.last_url = None;
         self.last_html = None;
         self.last_base_url = None;
         self.last_user_agent = None;
-    }
-}
-
-/// Build the AppKit rect for a frame.
-///
-/// GPUI bounds are logical points and `to_native_frame` has already flipped Y,
-/// so this is a plain conversion — no scale factor, since `NSView` frames are
-/// points rather than device pixels.
-fn native_rect(frame: NativeViewFrame) -> CGRect {
-    CGRect {
-        origin: CGPoint {
-            x: frame.x as f64,
-            y: frame.y as f64,
-        },
-        size: CGSize {
-            width: frame.width as f64,
-            height: frame.height as f64,
-        },
     }
 }
 

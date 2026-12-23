@@ -12,6 +12,7 @@ class WebviewRenderer extends MockNativeRenderer {
   nextEvaluation: Promise<string> | null = null
   nextReady: Promise<number> | null = null
   readyAttempts = 0
+  focused: number[] = []
   failFirstReadyAsUnmounted = false
 
   override evaluateWebviewJavaScript(id: number, script: string): Promise<string> {
@@ -34,6 +35,10 @@ class WebviewRenderer extends MockNativeRenderer {
       throw new Error(`WebView ${id} is not mounted`)
     }
     return this.nextReady ?? Promise.resolve(1)
+  }
+
+  focusElement(id: number): void {
+    this.focused.push(id)
   }
 }
 
@@ -113,6 +118,24 @@ describe("webview public API", () => {
     } finally {
       t.unmount()
     }
+  })
+
+  it("gives the page the keyboard on macOS and throws elsewhere", () => {
+    const renderer = new WebviewRenderer()
+    let controller: WebviewController | undefined
+    const t = mountTest(() => <webview ref={(value) => (controller = value)} />, renderer)
+    const id = t.renderer.findByType("webview")[0]!.id
+    try {
+      if (process.platform === "darwin") {
+        controller!.focus()
+        expect(renderer.focused).toEqual([id])
+      } else {
+        expect(() => controller!.focus()).toThrow(/only supported on macOS/)
+      }
+    } finally {
+      t.unmount()
+    }
+    expect(() => controller!.focus()).toThrow(/unmounted/)
   })
 
   it("decodes structured evaluation results and awaits promises", async () => {

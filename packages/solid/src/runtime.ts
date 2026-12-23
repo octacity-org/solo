@@ -237,6 +237,7 @@ export function createElement(tag: string, staticProps?: Record<string, unknown>
       isMounted: controller.isMounted,
       ready: controller.ready,
       evaluateJavaScript: controller.evaluateJavaScript,
+      focus: controller.focus,
       allowNavigation: controller.allowNavigation,
       cancelNavigation: controller.cancelNavigation,
     })
