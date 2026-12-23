@@ -603,6 +603,9 @@ export declare function addRecentDocument(path: string): void
  */
 export declare function beep(): void
 
+/** Whether this platform can hand a drag to other apps. */
+export declare function canDragFilesOut(): boolean
+
 /**
  * A rectangle of grid cells from `anchor` to `head`, both included. `head`
  * is the corner a shift-move moves.
@@ -612,6 +615,13 @@ export interface CellRangePayload {
   anchorColumn: number
   headRow: number
   headColumn: number
+}
+
+/** An encoded image, as the clipboard holds it. */
+export interface ClipboardImage {
+  /** Its MIME type, such as `image/png`. */
+  type: string
+  data: Buffer
 }
 
 /**
@@ -921,6 +931,12 @@ export declare function openExternalUrl(url: string): void
  */
 export declare function openPath(path: string): void
 
+/** The paths of the files on the clipboard, if it holds any. */
+export declare function readClipboardFiles(): Array<string> | null
+
+/** The image on the clipboard, if it holds one. */
+export declare function readClipboardImage(): ClipboardImage | null
+
 /**
  * The system clipboard's plain text, or `None` when it holds no text (empty,
  * or only images, files or other formats). macOS only.
@@ -1146,6 +1162,12 @@ export interface WindowSize {
   width: number
   height: number
 }
+
+/** Replace the clipboard with files, as copying them in Finder does. */
+export declare function writeClipboardFiles(paths: Array<string>): void
+
+/** Replace the clipboard with one encoded image. */
+export declare function writeClipboardImage(mimeType: string, data: Buffer): void
 
 /** Replace the system clipboard with plain Unicode text. macOS only. */
 export declare function writeClipboardText(text: string): void

@@ -12,14 +12,19 @@ export { createContextMenu } from "./context-menu.js"
 export type { ContextMenu, ContextMenuAnchor, ContextMenuItem } from "./context-menu.js"
 export type { ApplicationCommand } from "./commands.js"
 export {
+  canDragFilesOut,
   moveToTrash,
   openExternalUrl,
   openPath,
+  readClipboardFiles,
+  readClipboardImage,
   readClipboardText,
   revealPath,
+  writeClipboardFiles,
+  writeClipboardImage,
   writeClipboardText,
 } from "./desktop.js"
-export type { TrashResult } from "./desktop.js"
+export type { ClipboardImage, TrashResult } from "./desktop.js"
 export {
   credentials,
   deleteCredential,

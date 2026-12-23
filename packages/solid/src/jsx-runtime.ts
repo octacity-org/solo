@@ -48,6 +48,12 @@ export interface SoloIntrinsicProps {
   draggable?: boolean
   /** Any JSON value; see `draggable`. */
   dragData?: unknown
+  /**
+   * Absolute paths of files and folders a `draggable` element offers to other
+   * apps once the drag leaves the window; inside it the drag stays in-app.
+   * Throws where `canDragFilesOut()` is false.
+   */
+  dragFiles?: readonly string[]
   /** This `draggable` element started a drag. `data` is its `dragData`. */
   onDragStart?: (event: EventPayload) => void
   /**
