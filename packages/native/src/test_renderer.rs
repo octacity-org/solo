@@ -725,12 +725,16 @@ impl TestSoloRenderer {
         #[cfg(not(target_os = "macos"))]
         {
             let size = crate::renderer::validated_window_size(width, height)?;
-            return in_view(root, move |_view, window, cx| {
-                window.resize(size);
-                // `resize` only updates the platform window on Linux; the
-                // cached viewport size moves in `bounds_changed`, which the
-                // platform would normally call.
-                window.bounds_changed(cx);
+            return with_window(root, |cx, window, _view| {
+                cx.update_window(window, |_, window, app| {
+                    window.resize(size);
+                    // `resize` only updates the platform window on Linux; the
+                    // cached viewport size moves in `bounds_changed`, which
+                    // the platform would normally call. Its observers update
+                    // the view, so the view must not be borrowed here.
+                    window.bounds_changed(app);
+                })
+                .map_err(|e| Error::from_reason(e.to_string()))
             });
         }
     }
