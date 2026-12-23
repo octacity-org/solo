@@ -77,6 +77,39 @@ shortcuts and match their exact modifiers: `"enter"` leaves `shift-enter` to
 the editor. An enabled application command with the same shortcut still runs
 first.
 
+## Passwords
+
+`masked` hides the text of an `<input>`: it draws one bullet per character.
+
+```tsx
+const [shown, setShown] = createSignal(false)
+
+<input
+  value={password()}
+  masked={!shown()}
+  placeholder="Password"
+  onChange={(event) => setPassword(event.value ?? "")}
+/>
+<Button onClick={() => setShown(!shown())}>{shown() ? "Hide" : "Show"} password</Button>
+```
+
+- `onChange`, `onSubmit`, `getText()` and every offset are those of the real
+  text. The app still decides where it goes: don't show it in other elements.
+- Copy and Cut do nothing, so the clipboard stays as it was. Paste works.
+- Word movement and word deletion treat the text as one word, so they don't
+  show where its spaces are.
+- The placeholder is drawn as normal text. Highlights are not drawn.
+- Text an input method is still composing is drawn as underlined bullets. The
+  input method's own candidate window, which belongs to the system, shows what
+  is being composed. When the system asks for the input's text, it gets
+  bullets.
+- Switching `masked` keeps the text, the caret and the undo history.
+
+`<textarea>` has no `masked`. Solo does not turn on macOS secure keyboard entry,
+which stops other processes from reading keystrokes.
+
+To keep a password between runs, use [credential storage](credentials.md).
+
 ## The controller
 
 The `ref` of an `<input>` or `<textarea>` is a `TextareaController`. Its

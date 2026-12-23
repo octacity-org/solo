@@ -784,6 +784,102 @@ describeNative("native text editors", () => {
     expect(testRoot.getAllText()).toContain("Events: 1/1")
   })
 
+  describe("masked", () => {
+    // Graphemes a, é, family emoji, space, b; the emoji is 8 UTF-16 units.
+    const SECRET = "aé👨‍👩‍👧 b"
+    const OFFSETS = [0, 1, 2, 10, 11, 12]
+
+    function masked(initial: string) {
+      let editor!: TextareaController
+      const [value, setValue] = createSignal(initial)
+      const [hidden, setHidden] = createSignal(true)
+      const submits: string[] = []
+      const selections: EventPayload[] = []
+      testRoot.render(() => (
+        <View style={{ width: 400, height: 100 }}>
+          <input
+            ref={(controller) => (editor = controller)}
+            value={value()}
+            masked={hidden()}
+            placeholder="Password"
+            style={{ width: 300, height: 40 }}
+            onChange={(event: EventPayload) => setValue(event.value ?? "")}
+            onSubmit={(event: EventPayload) => submits.push(event.value ?? "")}
+            onSelectionChange={(event: EventPayload) => selections.push(event)}
+          />
+        </View>
+      ))
+      const id = testRoot.findByType("input")[0]!.id
+      return {
+        editor, value, setHidden, submits,
+        press: (keys: string) => testRoot.nativeSimulateKeystrokes(id, keys),
+        painted: () => testRoot.getPaintedText(),
+        /** Where the caret is drawn at `offset`. */
+        caretX(offset: number) {
+          editor.setSelections([{ anchor: offset, head: offset }])
+          testRoot.getPaintedText()
+          return selections.at(-1)!.caret!
+        },
+      }
+    }
+
+    it("paints bullets and reports the real text", () => {
+      const input = masked("")
+      expect(input.painted()).toEqual(["Password"])
+      input.press("h i space x enter")
+      expect(input.value()).toBe("hi x")
+      expect(input.submits).toEqual(["hi x"])
+      expect(input.editor.getText()).toBe("hi x")
+      expect(input.painted()).toEqual(["••••"])
+    })
+
+    it("lines the caret and clicks up with the bullets", () => {
+      const input = masked(SECRET)
+      expect(input.painted()).toEqual(["•••••"])
+      input.caretX(OFFSETS[2]!)
+      const carets = OFFSETS.map((offset) => input.caretX(offset))
+      const step = carets[1]!.x - carets[0]!.x
+      expect(step).toBeGreaterThan(1)
+      carets.forEach((caret, index) => expect(caret.x).toBeCloseTo(carets[0]!.x + index * step, 1))
+      OFFSETS.forEach((offset, index) => {
+        const caret = carets[index]!
+        // From the left: GPUI takes a click anywhere in a line's last glyph
+        // as after it, masked or not.
+        testRoot.renderer.nativeSimulateClick(caret.x + (index ? -1 : 1), caret.y + caret.height / 2)
+        expect(input.editor.getSelections()).toEqual([{ anchor: offset, head: offset }])
+      })
+      input.press("home right right shift-right")
+      expect(input.editor.getSelections()).toEqual([{ anchor: 2, head: 10 }])
+    })
+
+    it("does not copy or cut, and moves and deletes as one word", () => {
+      const input = masked("one two")
+      const plain = process.platform === "darwin" ? "cmd" : "ctrl"
+      const word = process.platform === "darwin" ? "alt" : "ctrl"
+      input.press(`${plain}-a ${plain}-c ${plain}-x`)
+      expect(input.value()).toBe("one two")
+      input.press(`end ${word}-left`)
+      expect(input.editor.getSelections()).toEqual([{ anchor: 0, head: 0 }])
+      input.press(`${word}-right`)
+      expect(input.editor.getSelections()).toEqual([{ anchor: 7, head: 7 }])
+      input.press(`${word}-backspace`)
+      expect(input.value()).toBe("")
+    })
+
+    it("keeps the text and caret when it is switched", () => {
+      const input = masked(SECRET)
+      input.caretX(10)
+      input.setHidden(false)
+      expect(input.painted()).toEqual([SECRET])
+      expect(input.editor.getSelections()).toEqual([{ anchor: 10, head: 10 }])
+      input.setHidden(true)
+      expect(input.painted()).toEqual(["•••••"])
+      expect(input.editor.getSelections()).toEqual([{ anchor: 10, head: 10 }])
+      input.press("x")
+      expect(input.value()).toBe("aé👨‍👩‍👧x b")
+    })
+  })
+
   describe("captureKeys", () => {
     function capturing(captureKeys: string[] | undefined) {
       let editor!: TextareaController

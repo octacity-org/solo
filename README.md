@@ -417,7 +417,8 @@ a revision, report caret and selection moves, keep the caret when `value`
 changes, and take edits, selections and highlights from code through their
 `ref`, so an app can highlight with any tokenizer or parser it chooses.
 `captureKeys` hands keys such as Up, Down, Enter and Tab to the app, for a
-completion list driven from the keyboard. See
+completion list driven from the keyboard. `masked` hides the text of a
+password `<input>`. See
 [text-editor.md](docs/text-editor.md).
 
 **Desktop integration.** Everything below works on macOS. Linux and Windows

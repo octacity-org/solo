@@ -11,6 +11,7 @@ files with it.
 """
 
 import platform as platform_module
+import re
 import shutil
 import subprocess
 
@@ -33,15 +34,21 @@ REPOSITORY = "octacity-org/solo"
 NATIVE = "packages/native"
 
 # Release targets: Rust target -> runner, artifact platform, napi file suffix.
-# The x86_64 macOS and arm64 Windows bindings are cross-compiled.
+# The x86_64 macOS and arm64 Windows bindings are cross-compiled. A Linux
+# binding needs a glibc as new as its runner's, so those runners are pinned to
+# the oldest image; see GLIBC_MAX.
 TARGETS = {
     "aarch64-apple-darwin": (GitHubRunner.MACOS_LATEST, Platform.MACOS_ARM64, "darwin-arm64"),
     "x86_64-apple-darwin": (GitHubRunner.MACOS_LATEST, Platform.MACOS_X86_64, "darwin-x64"),
-    "x86_64-unknown-linux-gnu": (GitHubRunner.UBUNTU_LATEST, Platform.LINUX_X86_64, "linux-x64-gnu"),
-    "aarch64-unknown-linux-gnu": (GitHubRunner.UBUNTU_24_04_ARM, Platform.LINUX_ARM64, "linux-arm64-gnu"),
+    "x86_64-unknown-linux-gnu": (GitHubRunner.UBUNTU_22_04, Platform.LINUX_X86_64, "linux-x64-gnu"),
+    "aarch64-unknown-linux-gnu": (GitHubRunner.UBUNTU_22_04_ARM, Platform.LINUX_ARM64, "linux-arm64-gnu"),
     "x86_64-pc-windows-msvc": (GitHubRunner.WINDOWS_LATEST, Platform.WINDOWS_X86_64, "win32-x64-msvc"),
     "aarch64-pc-windows-msvc": (GitHubRunner.WINDOWS_LATEST, Platform.WINDOWS_ARM64, "win32-arm64-msvc"),
 }  # fmt: skip
+
+# The newest glibc a released Linux binding may need, stated in
+# docs/linux-packaging.md. It is Ubuntu 22.04's.
+GLIBC_MAX = (2, 35)
 
 github = GitHubActions(
     default_runner=GitHubRunner.UBUNTU_LATEST,
@@ -106,6 +113,33 @@ console.log("exports:", Object.keys(require(binding)).length)
 
 def load_binding(ctx, binding):
     run(ctx, "bun", "-e", LOAD_BINDING, cwd=NATIVE, env={"SOLO_BINDING": binding})
+
+
+def check_glibc(ctx, binding):
+    """Fail if `binding` needs a glibc newer than GLIBC_MAX.
+
+    This reads the versions the file as a whole requires, not its symbols:
+    glibc refuses to load a file that names a version it lacks, even when only
+    weak symbols use that version, unless the entry itself is flagged weak.
+    """
+    headers = subprocess.run(
+        ["objdump", "-p", str(ctx.workspace / binding)],
+        capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    # "    0x069691b4 0x00 25 GLIBC_2.34": hash, flags, index, version.
+    entries = re.findall(r"^\s+0x[0-9a-f]+ 0x([0-9a-f]+) \d+ GLIBC_([\d.]+)$", headers, re.M)
+    required = {
+        tuple(int(part) for part in version.split("."))
+        for flags, version in entries
+        if not int(flags, 16) & 0x2  # VER_FLG_WEAK
+    }
+    if not required:
+        ctx.fail(f"found no required glibc version in {binding}")
+    newest = max(required)
+    ctx.log.output(f"{binding} needs glibc {'.'.join(map(str, newest))}")
+    if newest > GLIBC_MAX:
+        limit = ".".join(map(str, GLIBC_MAX))
+        ctx.fail(f"{binding} may need glibc {limit} at most")
 
 
 def cargo_cache(name, restore_prefix):
@@ -265,7 +299,14 @@ def build(stage):
                 ],
             ),
             env={**ENV, "SOLO_TARGET": github.matrix("target")},
-            caches=[cargo_cache(github.matrix("target"), "${{ matrix.target }}-cargo-")],
+            # Build scripts and proc macros in the cache run on the machine
+            # that restores it, so runner images do not share one.
+            caches=[
+                cargo_cache(
+                    "${{ matrix.runner }}-${{ matrix.target }}",
+                    "${{ matrix.runner }}-${{ matrix.target }}-cargo-",
+                )
+            ],
             before_steps=[
                 GitHubActionStep(
                     "setup-rust-toolchain",
@@ -295,6 +336,9 @@ def build(stage):
         run(ctx, "bun", "run", "build:release:full", "--target", target, cwd=NATIVE)
         shutil.move(ctx.workspace / NATIVE / binding, ctx.workspace / NATIVE / automation)
         run(ctx, "bun", "run", "build:release", "--target", target, cwd=NATIVE)
+        if platform in (Platform.LINUX_X86_64, Platform.LINUX_ARM64):
+            check_glibc(ctx, f"{NATIVE}/{binding}")
+            check_glibc(ctx, f"{NATIVE}/{automation}")
         # A binding that builds can still fail to load (a missing DLL export
         # once broke every Windows build). Cross-compiled targets cannot load
         # on the runner's architecture.

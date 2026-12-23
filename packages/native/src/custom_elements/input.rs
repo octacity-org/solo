@@ -147,6 +147,21 @@ fn editor_runs(
     split
 }
 
+/// What a masked input draws for each grapheme.
+const MASK: &str = "\u{2022}";
+
+/// Where byte `index` of `text` is in its masked form.
+fn masked_index(text: &str, index: usize) -> usize {
+    text.grapheme_indices(true).take_while(|(start, _)| *start < index).count() * MASK.len()
+}
+
+/// The byte of `text` that byte `index` of its masked form stands for.
+fn unmasked_index(text: &str, index: usize) -> usize {
+    text.grapheme_indices(true)
+        .nth(index / MASK.len())
+        .map_or(text.len(), |(start, _)| start)
+}
+
 fn single_line_text(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
@@ -322,6 +337,7 @@ struct TextEditorElement {
     multiline: bool,
     value: String,
     placeholder: String,
+    masked: bool,
     read_only: bool,
     min_rows: usize,
     max_rows: usize,
@@ -340,6 +356,7 @@ impl TextEditorElement {
             multiline,
             value: String::new(),
             placeholder: String::new(),
+            masked: false,
             read_only: false,
             min_rows: 1,
             max_rows: if multiline { 10 } else { 1 },
@@ -393,6 +410,13 @@ impl TextEditorElement {
             state.emits_selection_change = emits_selection_change;
             state.placeholder = self.placeholder.clone().into();
             state.read_only = self.read_only;
+            let masked = self.masked && !self.multiline;
+            if state.masked != masked {
+                state.masked = masked;
+                // The caret keeps its place in the text, not on screen.
+                state.follow_cursor = true;
+                cx.notify();
+            }
             state.min_rows = self.min_rows.max(1);
             state.max_rows = self.max_rows.max(state.min_rows);
             if state.caret_color != self.theme.caret {
@@ -461,6 +485,7 @@ impl CustomElement for TextEditorElement {
                 }
             }
             "placeholder" => self.placeholder = value.as_str().unwrap_or_default().to_string(),
+            "masked" => self.masked = value.as_bool().unwrap_or(false),
             "readOnly" => self.read_only = value.as_bool().unwrap_or(false),
             "minRows" => self.min_rows = value.as_u64().unwrap_or(1) as usize,
             "maxRows" => {
@@ -479,6 +504,7 @@ impl CustomElement for TextEditorElement {
         &[
             "value",
             "placeholder",
+            "masked",
             "readOnly",
             "minRows",
             "maxRows",
@@ -491,6 +517,7 @@ impl CustomElement for TextEditorElement {
         match key {
             "value" => Some(self.value.clone().into()),
             "placeholder" => Some(self.placeholder.clone().into()),
+            "masked" => Some(self.masked.into()),
             "readOnly" => Some(self.read_only.into()),
             "minRows" => Some(self.min_rows.into()),
             "maxRows" => Some(self.max_rows.into()),
@@ -713,6 +740,10 @@ struct TextEditorState {
     history: UndoHistory,
     placeholder: SharedString,
     multiline: bool,
+    /// Draw a bullet per grapheme and keep the text off the clipboard. The
+    /// text, selection and every offset stay the real ones; only shaping and
+    /// hit testing go through `masked_index`.
+    masked: bool,
     read_only: bool,
     min_rows: usize,
     max_rows: usize,
@@ -781,6 +812,7 @@ impl TextEditorState {
             history: UndoHistory::default(),
             placeholder: SharedString::default(),
             multiline,
+            masked: false,
             read_only: false,
             min_rows: 1,
             max_rows: if multiline { 10 } else { 1 },
@@ -1368,7 +1400,11 @@ impl TextEditorState {
     }
 
     /// The start of the nearest word that starts before `offset`.
+    /// A masked text is one word, so its spaces stay hidden.
     fn previous_word_boundary(&self, offset: usize) -> usize {
+        if self.masked {
+            return 0;
+        }
         let mut line = self.content.line_of(offset);
         loop {
             let (start, text) = self.content.line_with_newline(line);
@@ -1400,6 +1436,9 @@ impl TextEditorState {
 
     /// The end of the nearest word that ends after `offset`.
     fn next_word_boundary(&self, offset: usize) -> usize {
+        if self.masked {
+            return self.content.len();
+        }
         let mut line = self.content.line_of(offset);
         while line < self.content.line_count() {
             let (start, text) = self.content.line_with_newline(line);
@@ -1589,7 +1628,7 @@ impl TextEditorState {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.masked && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content.slice(self.selected_range.clone()).into_owned(),
             ));
@@ -1597,7 +1636,7 @@ impl TextEditorState {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.selected_range.is_empty() {
+        if self.masked || self.read_only || self.selected_range.is_empty() {
             return;
         }
         self.copy(&Copy, window, cx);
@@ -1748,9 +1787,11 @@ impl TextEditorState {
         } else {
             let (start, text) = self.segment_text(segment);
             let end = start + text.len();
-            let spans: Vec<_> = self
-                .highlight
-                .overlapping(start..end)
+            // Highlights would show the text's structure through the mask.
+            let highlight = (!self.masked).then_some(&self.highlight);
+            let spans: Vec<_> = highlight
+                .into_iter()
+                .flat_map(|highlight| highlight.overlapping(start..end))
                 .map(|span| HighlightSpan {
                     range: span.range.start.max(start) - start..span.range.end.min(end) - start,
                     kind: span.kind,
@@ -1760,15 +1801,23 @@ impl TextEditorState {
                 .marked_range
                 .as_ref()
                 .map(|marked| marked.start.clamp(start, end) - start..marked.end.clamp(start, end) - start);
+            let (text, marked) = if self.masked {
+                (
+                    MASK.repeat(text.graphemes(true).count()),
+                    marked.map(|marked| masked_index(text, marked.start)..masked_index(text, marked.end)),
+                )
+            } else {
+                (text.to_string(), marked)
+            };
             let runs = editor_runs(
-                text,
+                &text,
                 &spans,
                 &self.syntax_palette,
                 &style.font,
                 style.color,
                 marked.as_ref(),
             );
-            (SharedString::from(text.to_string()), runs)
+            (SharedString::from(text), runs)
         };
         let layout = window
             .text_system()
@@ -1785,9 +1834,10 @@ impl TextEditorState {
 
     fn point_for_index(&mut self, index: usize, window: &Window) -> Option<Point<Pixels>> {
         let segment = self.segment_of(index);
-        let (start, _) = self.segment_text(segment);
+        let (start, text) = self.segment_text(segment);
+        let local = if self.masked { masked_index(text, index - start) } else { index - start };
         let layout = self.shape_segment(segment, window)?;
-        let local = layout.position_for_index(index - start, self.line_height)?;
+        let local = layout.position_for_index(local, self.line_height)?;
         let top = self.rows.start_of(segment) as f32 * f32::from(self.line_height);
         Some(point(local.x, local.y + px(top)))
     }
@@ -1808,6 +1858,7 @@ impl TextEditorState {
         let index = layout
             .closest_index_for_position(point(position.x, px(local_y)), self.line_height)
             .unwrap_or_else(|index| index);
+        let index = if self.masked { unmasked_index(self.segment_text(segment).1, index) } else { index };
         (start + index).min(self.content.len())
     }
 
@@ -2034,7 +2085,12 @@ impl EntityInputHandler for TextEditorState {
         _: &mut Context<Self>,
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
-        actual_range.replace(self.range_to_utf16(&range));
+        let actual = self.range_to_utf16(&range);
+        actual_range.replace(actual.clone());
+        if self.masked {
+            // As many units as asked for, so offsets into it still hold.
+            return Some(MASK.repeat(actual.len()));
+        }
         Some(self.content.slice(range).into_owned())
     }
 
@@ -2438,6 +2494,12 @@ impl gpui::Element for EditorTextElement {
                     // The text of the lines shaped for this frame.
                     let display = match (lines.first(), lines.last()) {
                         _ if input.content.is_empty() => input.placeholder.clone(),
+                        _ if input.masked => lines
+                            .iter()
+                            .map(|line| MASK.repeat(line.layout.len() / MASK.len()))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .into(),
                         (Some(first), Some(last)) => input
                             .content
                             .slice(first.start..last.start + last.layout.len())
@@ -2560,6 +2622,56 @@ mod tests {
         let mut input = TextEditorElement::new(false);
         input.set_prop("theme", serde_json::json!({ "caret": "#22c55e" }));
         assert_eq!(input.theme.caret, gpui::rgba(0x22c55eff).into());
+    }
+
+    #[test]
+    fn masked_offsets_count_graphemes() {
+        let text = "aé👨‍👩‍👧 b";
+        let starts: Vec<usize> = text.grapheme_indices(true).map(|(start, _)| start).collect();
+        assert_eq!(starts.len(), 5);
+        for (count, &start) in starts.iter().enumerate() {
+            assert_eq!(masked_index(text, start), count * MASK.len());
+            assert_eq!(unmasked_index(text, count * MASK.len()), start);
+        }
+        assert_eq!(masked_index(text, text.len()), 5 * MASK.len());
+        assert_eq!(unmasked_index(text, 5 * MASK.len()), text.len());
+    }
+
+    #[gpui::test]
+    fn a_masked_input_keeps_its_text_from_input_methods_and_the_clipboard(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = cx.add_window(|_, cx| {
+            let mut state = TextEditorState::new(1, "é🙂 x".into(), false, cx.focus_handle(), cx);
+            state.masked = true;
+            state
+        });
+        window
+            .update(cx, |state, window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+                state.select_all(&SelectAll, window, cx);
+                state.copy(&Copy, window, cx);
+                state.cut(&Cut, window, cx);
+                let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+                assert_eq!(clipboard.as_deref(), Some("before"));
+                assert_eq!(state.content.to_string(), "é🙂 x");
+
+                // One bullet per UTF-16 unit, so the caller's offsets hold.
+                let mut actual = None;
+                let text = state.text_for_range(1..5, &mut actual, window, cx);
+                assert_eq!((text.as_deref(), actual), (Some("••••"), Some(1..5)));
+
+                // A composition edits the real text and is underlined as bullets.
+                state.replace_and_mark_text_in_range(None, "かな", Some(2..2), window, cx);
+                assert_eq!(state.content.to_string(), "かな");
+                assert_eq!(state.marked_range, Some(0.."かな".len()));
+                state.replace_text_in_range(None, "仮名", window, cx);
+                assert_eq!(state.content.to_string(), "仮名");
+
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.content.to_string(), "仮名before");
+            })
+            .unwrap();
     }
 
     #[gpui::test]
