@@ -54,8 +54,8 @@ none. Read it again when it matters, for example when a view mounts.
 
 ## Restart
 
-`restartApplication()` quits the app the same way as Cmd+Q, then opens the
-app bundle again once the old process has exited. JS `exit` handlers run
+`restartApplication()` quits the app without calling `onQuitRequest`, then opens
+the app bundle again once the old process has exited. JS `exit` handlers run
 before the old process ends, as on any quit.
 
 Only a packaged `.app` can restart. Run any other way (`solo dev`, or

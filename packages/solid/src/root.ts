@@ -84,7 +84,7 @@ export interface Root {
    * character goes to the focused text input. macOS only; elsewhere it throws.
    */
   showCharacterPalette: () => void
-  /** Explicitly terminate the native application. */
+  /** Quit the application, without calling `onQuitRequest`. */
   quitApplication: () => void
 }
 
@@ -162,6 +162,13 @@ export type WindowBackground = "opaque" | "transparent" | "blurred"
  */
 export type CloseRequestHandler = () => void | Promise<void>
 
+/**
+ * Decides whether the app quits. The user's requests to quit call it instead
+ * of quitting; call `quitApplication()`, or return to keep running. While a
+ * returned promise is pending, further requests are ignored.
+ */
+export type QuitRequestHandler = () => void | Promise<void>
+
 export interface OpenWindowOptions extends Omit<WindowOptions, "menuBar"> {
   /**
    * Application identifier the desktop groups the window under, such as
@@ -195,6 +202,11 @@ export interface RenderOptions extends WindowOptions {
   /** Confirm or cancel closing the main window; close with `closeWindow()`. */
   onCloseRequest?: CloseRequestHandler
   /**
+   * Confirm or cancel the user's requests to quit (Cmd+Q, Quit menu items);
+   * quit with `quitApplication()`. Also called while no window is open.
+   */
+  onQuitRequest?: QuitRequestHandler
+  /**
    * Called when the window moves, resizes, or changes its maximized or
    * fullscreen state, with what `getWindowPlacement()` returns.
    */
@@ -208,6 +220,8 @@ type RenderSlot = {
   root?: Root
   /** The main window has a native close guard. */
   closeGuarded?: boolean
+  /** The app has a native quit guard. */
+  quitGuarded?: boolean
   /** Open windows from openWindow: their close functions, by root element ID. */
   windows?: Map<number, () => void>
 }
@@ -223,6 +237,9 @@ function renderSlot(): RenderSlot {
 
 /** The native event a guarded window's close request arrives as. */
 const CLOSE_REQUESTED = "windowCloseRequested"
+
+/** The element-0 event a guarded app's quit request arrives as. */
+const QUIT_REQUESTED = "quitRequested"
 
 /**
  * Call `handler` per close request, ignoring requests while its promise is
@@ -256,6 +273,16 @@ function setMainCloseGuard(slot: RenderSlot, host: NativeRenderer, handler?: Clo
     host.setWindowCloseGuard?.(false)
   }
   slot.closeGuarded = Boolean(handler)
+}
+
+function setQuitGuard(slot: RenderSlot, host: NativeRenderer, handler?: QuitRequestHandler): void {
+  if (handler) {
+    requireCapability(host, "setQuitGuard", "support quit requests")(true)
+    registerEventHandler(0, QUIT_REQUESTED, closeRequestListener(handler))
+  } else if (slot.quitGuarded) {
+    host.setQuitGuard?.(false)
+  }
+  slot.quitGuarded = Boolean(handler)
 }
 
 /** Window-state calls shared by the render root and AppWindow. */
@@ -348,6 +375,9 @@ function createNativeRenderer(
       onEvent?.(event)
     }
   })
+  // Under `solo dev` the process outlives a crashed app, which can no longer
+  // answer: let Cmd+Q quit again.
+  process.on("exit", () => renderer.setQuitGuard(false))
   automateWhenPiped(renderer)
   return renderer
 }
@@ -357,7 +387,7 @@ export function render(code: () => SolidElement, options: RenderOptions = {}): R
   const slot = renderSlot()
   if (options.renderer) {
     // Injected renderer (tests): always take the fresh one.
-    if (slot.renderer !== options.renderer) slot.closeGuarded = false
+    if (slot.renderer !== options.renderer) slot.closeGuarded = slot.quitGuarded = false
     slot.renderer = options.renderer
   } else if (!slot.renderer) {
     const info = appInfo()
@@ -381,12 +411,15 @@ export function render(code: () => SolidElement, options: RenderOptions = {}): R
 
   let disposeTree: () => void = mount(code, host, options.onPlacementChange)
   setMainCloseGuard(slot, host, options.onCloseRequest)
+  setQuitGuard(slot, host, options.onQuitRequest)
   const state = windowState(host)
   slot.root = {
     unmount: () => {
       closeAllWindows()
       setMainCloseGuard(slot, host)
       unregisterEventHandler(0, CLOSE_REQUESTED)
+      setQuitGuard(slot, host)
+      unregisterEventHandler(0, QUIT_REQUESTED)
       disposeTree()
       disposeTree = () => {}
       slot.root = undefined

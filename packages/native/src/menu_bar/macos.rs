@@ -41,6 +41,9 @@ define_class!(
 
         #[unsafe(method(quitApplication:))]
         fn quit_application(&self, _sender: &NSMenuItem) {
+            if crate::renderer::ask_to_quit() {
+                return;
+            }
             if let Err(error) = crate::renderer::quit_macos_application() {
                 log::error!("Failed to quit the Solo application: {error}");
             }

@@ -74,6 +74,12 @@ export declare class SoloRenderer {
   setWindowMaximized(maximized: boolean, windowId?: number | undefined | null): void
   /** Read AppKit's live zoomed state, including native zoom-button changes. */
   isWindowMaximized(windowId?: number | undefined | null): boolean
+  /**
+   * Opt the app in or out of quit requests: while guarded, a user's request
+   * to quit leaves it running and emits `quitRequested` on element 0.
+   * `quitApplication` always quits.
+   */
+  setQuitGuard(guarded: boolean): void
   /** Explicitly terminate the application, including background apps. */
   quitApplication(): void
   /**
