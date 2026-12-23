@@ -30,6 +30,23 @@ addon binary is imported directly (not through napi-rs's loader) to avoid
 pulling in Bun's `fs`; the generated `index.js`/`index.d.ts` are macOS
 artifacts and should be restored with `git checkout` after a local Linux build.
 
+## Required glibc
+
+The Linux addons in Solo's releases, x64 and ARM64, need glibc 2.35 or newer:
+Ubuntu 22.04, Debian 12, Fedora 36. The release build fails if one needs more.
+`ldd --version` prints a machine's version.
+
+An addon you build yourself needs up to the glibc of the machine it is built
+on, so build on the oldest distribution you support. To see what one needs,
+look for the highest `GLIBC_` version under "Version References" in the output
+of:
+
+```sh
+objdump -p solo-native.linux-x64-gnu.node
+```
+
+A version listed there is required even when only weak symbols use it.
+
 ## Install layout
 
 ```
