@@ -85,6 +85,9 @@ application.showWindow()
 application.quitApplication()
 ```
 
+To confirm the menu's Quit first, pass `onQuitRequest`; see
+[Quit requests](multiple-windows.md#quit-requests).
+
 The same root exposes the standard macOS zoomed state separately from
 fullscreen:
 

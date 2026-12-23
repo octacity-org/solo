@@ -1,6 +1,6 @@
 //! Narrow desktop capabilities, independent of a mounted renderer.
 
-use napi::bindgen_prelude::{AsyncTask, Task};
+use napi::bindgen_prelude::{AsyncTask, Buffer, Task};
 use napi::{Error, Result};
 use napi_derive::napi;
 
@@ -134,6 +134,156 @@ pub fn read_clipboard_text() -> Result<Option<String>> {
 }
 
 /// Paths must be absolute, so none is resolved against the working directory.
+/// Formats the clipboard functions exchange, in the order they are read: an
+/// app that offers several usually converted the first one.
+const CLIPBOARD_IMAGE_FORMATS: [gpui::ImageFormat; 7] = [
+    gpui::ImageFormat::Png,
+    gpui::ImageFormat::Jpeg,
+    gpui::ImageFormat::Webp,
+    gpui::ImageFormat::Gif,
+    gpui::ImageFormat::Svg,
+    gpui::ImageFormat::Bmp,
+    gpui::ImageFormat::Tiff,
+];
+
+fn clipboard_image_format(mime_type: &str) -> Result<gpui::ImageFormat> {
+    CLIPBOARD_IMAGE_FORMATS
+        .into_iter()
+        .find(|format| format.mime_type() == mime_type)
+        .ok_or_else(|| {
+            let known = CLIPBOARD_IMAGE_FORMATS.map(|format| format.mime_type()).join(", ");
+            Error::from_reason(format!("Unsupported image type {mime_type:?}; expected one of {known}"))
+        })
+}
+
+/// An encoded image, as the clipboard holds it.
+#[napi(object)]
+pub struct ClipboardImage {
+    /// Its MIME type, such as `image/png`.
+    #[napi(js_name = "type")]
+    pub mime_type: String,
+    pub data: Buffer,
+}
+
+/// Replace the clipboard with one encoded image.
+#[napi]
+pub fn write_clipboard_image(mime_type: String, data: Buffer) -> Result<()> {
+    write_image(clipboard_image_format(&mime_type)?, data.to_vec())
+}
+
+fn write_image(format: gpui::ImageFormat, bytes: Vec<u8>) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        if crate::renderer::worker_main::must_forward() {
+            return crate::renderer::on_main(move || write_image(format, bytes));
+        }
+        macos::require_main_thread()?;
+        macos::write_image(&objc2_app_kit::NSPasteboard::generalPasteboard(), format, &bytes)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::renderer::with_ui_platform("writing a clipboard image", move |platform| {
+            let image = gpui::Image::from_bytes(format, bytes);
+            platform.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+        })
+    }
+    // GPUI's Linux backends write only an item's text, so handing them an
+    // image would silently empty the clipboard.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (format, bytes);
+        Err(Error::from_reason(
+            "Clipboard image writing is supported only on macOS and Windows",
+        ))
+    }
+}
+
+/// The image on the clipboard, if it holds one.
+#[napi]
+pub fn read_clipboard_image() -> Result<Option<ClipboardImage>> {
+    Ok(read_image()?.map(|(format, bytes)| ClipboardImage {
+        mime_type: format.mime_type().to_string(),
+        data: bytes.into(),
+    }))
+}
+
+fn read_image() -> Result<Option<(gpui::ImageFormat, Vec<u8>)>> {
+    #[cfg(target_os = "macos")]
+    {
+        if crate::renderer::worker_main::must_forward() {
+            return crate::renderer::on_main(read_image);
+        }
+        macos::require_main_thread()?;
+        Ok(macos::read_image(&objc2_app_kit::NSPasteboard::generalPasteboard()))
+    }
+    #[cfg(ui_thread)]
+    {
+        return crate::renderer::with_ui_platform("reading a clipboard image", |platform| {
+            let item = platform.read_from_clipboard()?;
+            item.into_entries().find_map(|entry| match entry {
+                gpui::ClipboardEntry::Image(image) => Some((image.format, image.bytes)),
+                _ => None,
+            })
+        });
+    }
+    #[cfg(not(any(target_os = "macos", ui_thread)))]
+    {
+        Err(Error::from_reason(
+            "Clipboard image reading is supported only on macOS, Linux and Windows",
+        ))
+    }
+}
+
+/// Replace the clipboard with files, as copying them in Finder does.
+#[napi]
+pub fn write_clipboard_files(paths: Vec<String>) -> Result<()> {
+    paths.iter().try_for_each(|path| validate_existing_path(path))?;
+    #[cfg(target_os = "macos")]
+    {
+        if crate::renderer::worker_main::must_forward() {
+            return crate::renderer::on_main(move || write_clipboard_files(paths));
+        }
+        macos::require_main_thread()?;
+        macos::write_files(&objc2_app_kit::NSPasteboard::generalPasteboard(), &paths)
+    }
+    // GPUI ignores file entries on the other platforms.
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(Error::from_reason("Clipboard file writing is supported only on macOS"))
+    }
+}
+
+/// The paths of the files on the clipboard, if it holds any.
+#[napi]
+pub fn read_clipboard_files() -> Result<Option<Vec<String>>> {
+    #[cfg(target_os = "macos")]
+    {
+        if crate::renderer::worker_main::must_forward() {
+            return crate::renderer::on_main(read_clipboard_files);
+        }
+        macos::require_main_thread()?;
+        Ok(macos::read_files(&objc2_app_kit::NSPasteboard::generalPasteboard()))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::renderer::with_ui_platform("reading clipboard files", |platform| {
+            let item = platform.read_from_clipboard()?;
+            item.into_entries().find_map(|entry| match entry {
+                gpui::ClipboardEntry::ExternalPaths(paths) => Some(
+                    paths.paths().iter().map(|path| path.to_string_lossy().into_owned()).collect(),
+                ),
+                _ => None,
+            })
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Err(Error::from_reason(
+            "Clipboard file reading is supported only on macOS and Windows",
+        ))
+    }
+}
+
 fn validate_absolute_path(path: &str) -> Result<()> {
     if path.contains('\0') || !std::path::Path::new(path).is_absolute() {
         return Err(Error::from_reason(format!(
@@ -336,8 +486,11 @@ pub fn move_to_trash(paths: Vec<String>) -> Result<AsyncTask<MoveToTrashTask>> {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    use gpui::ImageFormat;
+    use objc2::rc::Retained;
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString};
+    use objc2_foundation::{NSArray, NSData, NSFileManager, NSString, NSURL};
     use std::path::PathBuf;
 
     /// Move one item to the Trash and return where it landed.
@@ -378,6 +531,65 @@ mod macos {
         board
             .stringForType(unsafe { NSPasteboardTypeString })
             .map(|text| text.to_string())
+    }
+
+    /// The pasteboard types of an image format, the same ones GPUI uses.
+    fn image_type(format: ImageFormat) -> Retained<NSString> {
+        NSString::from_str(match format {
+            ImageFormat::Png => "public.png",
+            ImageFormat::Jpeg => "public.jpeg",
+            ImageFormat::Webp => "org.webmproject.webp",
+            ImageFormat::Gif => "com.compuserve.gif",
+            ImageFormat::Svg => "public.svg-image",
+            ImageFormat::Bmp => "com.microsoft.bmp",
+            ImageFormat::Tiff => "public.tiff",
+            ImageFormat::Ico => "com.microsoft.ico",
+            ImageFormat::Pnm => "public.pbm",
+        })
+    }
+
+    pub(super) fn write_image(board: &NSPasteboard, format: ImageFormat, bytes: &[u8]) -> Result<()> {
+        board.clearContents();
+        platform_result(
+            board.setData_forType(Some(&NSData::with_bytes(bytes)), &image_type(format)),
+            "writing a clipboard image",
+        )
+    }
+
+    pub(super) fn read_image(board: &NSPasteboard) -> Option<(ImageFormat, Vec<u8>)> {
+        CLIPBOARD_IMAGE_FORMATS.into_iter().find_map(|format| {
+            let data = board.dataForType(&image_type(format))?;
+            Some((format, data.to_vec()))
+        })
+    }
+
+    pub(super) fn write_files(board: &NSPasteboard, paths: &[String]) -> Result<()> {
+        let urls: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                ProtocolObject::from_retained(NSURL::fileURLWithPath(&NSString::from_str(path)))
+            })
+            .collect();
+        board.clearContents();
+        platform_result(
+            board.writeObjects(&NSArray::from_retained_slice(&urls)),
+            "writing clipboard files",
+        )
+    }
+
+    pub(super) fn read_files(board: &NSPasteboard) -> Option<Vec<String>> {
+        let paths: Vec<_> = board
+            .pasteboardItems()?
+            .iter()
+            .filter_map(|item| {
+                // SAFETY: AppKit's process-lifetime file URL pasteboard type constant.
+                let url = item.stringForType(unsafe { NSPasteboardTypeFileURL })?;
+                // Finder writes file reference URLs (`file:///.file/id=…`).
+                let url = NSURL::URLWithString(&url)?;
+                Some(url.filePathURL()?.path()?.to_string())
+            })
+            .collect();
+        (!paths.is_empty()).then_some(paths)
     }
 }
 
@@ -592,6 +804,40 @@ mod tests {
         assert!(board.setString_forType(&NSString::from_str("payload"), &custom));
         assert_eq!(macos::read_text(&board), None);
         board.clearContents();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clipboard_images_and_files_round_trip_on_a_private_pasteboard() {
+        let board = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
+        assert_eq!(macos::read_image(&board), None);
+        assert_eq!(macos::read_files(&board), None);
+
+        for format in CLIPBOARD_IMAGE_FORMATS {
+            let bytes = vec![0, 159, 146, 150, format as u8];
+            macos::write_image(&board, format, &bytes).unwrap();
+            assert_eq!(macos::read_image(&board), Some((format, bytes)));
+        }
+        assert_eq!(macos::read_text(&board), None);
+
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+        let folder = folder.join(format!("solo-clipboard-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a b 世界 #1%.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let paths = [&file, &folder].map(|path| path.to_str().unwrap().to_string());
+        macos::write_files(&board, &paths).unwrap();
+        assert_eq!(macos::read_files(&board).as_deref(), Some(&paths[..]));
+        assert_eq!(macos::read_image(&board), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+        board.clearContents();
+    }
+
+    #[test]
+    fn unknown_image_types_name_the_supported_ones() {
+        assert_eq!(clipboard_image_format("image/png").unwrap(), gpui::ImageFormat::Png);
+        let error = clipboard_image_format("image/heic").unwrap_err();
+        assert!(error.reason.contains("image/heic") && error.reason.contains("image/png"));
     }
 
     #[test]

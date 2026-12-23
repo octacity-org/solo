@@ -368,9 +368,46 @@ stack confirmations.
 | `requestClose()`, `root.requestCloseWindow()` | the same path as the close button (AppKit's `performClose:`) |
 | `close()`, `root.closeWindow()` | closes without asking |
 | Cmd+W | not bound by Solo; bind it with `registerApplicationCommand` and call `requestClose()` |
-| Quit (Cmd+Q), `quitApplication()` | not covered: quitting does not ask each window |
+| Quit (Cmd+Q), `quitApplication()` | does not ask each window; see [Quit requests](#quit-requests) |
 
 Without `onCloseRequest`, `requestClose()` simply closes the window.
+
+## Quit requests
+
+Quitting ends the app without calling any window's `onCloseRequest`. Pass
+`onQuitRequest` to `render()` to decide instead. The app keeps running and the
+handler runs; call `quitApplication()` to quit:
+
+```tsx
+const root = render(() => <App />, {
+  onQuitRequest: async () => {
+    if (!dirty()) return root.quitApplication()
+    const choice = await showAlert({
+      message: "Quit without saving?",
+      buttons: ["Quit", "Cancel"],
+    })
+    if (choice === 0) root.quitApplication()
+  },
+})
+```
+
+There is one handler for the app, not one per window, so it also runs in a
+menu-bar app with no open window. While a promise it returned is pending,
+further requests are ignored.
+
+| path | with `onQuitRequest` |
+|---|---|
+| Cmd+Q (Ctrl+Q on Linux and Windows), the Quit menu item | calls the handler; the app keeps running |
+| Quit in the menu-bar or tray menu | calls the handler |
+| Quit in the Dock menu, logging out, restarting or shutting down macOS | calls the handler; macOS stops the logout, as for any app that declines to quit, and the user starts it again |
+| `quitApplication()`, `restartApplication()` | quits without asking |
+| closing the last window | quits without asking; use `onCloseRequest` |
+| ending the session on Linux or Windows, Force Quit, signals | not covered |
+
+Without `onQuitRequest`, all of these quit at once.
+
+Solo adds the Quit menu item and its shortcut when the app registers its first
+[command](application-commands.md); until then Cmd+Q does nothing.
 
 ## Custom titlebars
 

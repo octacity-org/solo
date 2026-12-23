@@ -15,14 +15,22 @@
 //!
 //! `dragOver` fires on every pointer move over a listening element, so a
 //! target can work out an insertion point from the position.
+//!
+//! A source with `dragFiles` also offers those files to other apps: when the
+//! pointer leaves the window, GPUI hands the drag to the platform. Back over
+//! the window it is the in-app drag again. The platform reports its end with
+//! [`gpui::FileDropEvent::Ended`] instead of a mouse up; see [`end_tracker`].
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{px, Context, Div, Hsla, Pixels, Size, Stateful, Window};
+use gpui::{
+    px, Context, Div, ExternalDragPayload, FileDragPaths, Hsla, Pixels, Size, Stateful, Window,
+};
 
 use crate::element_tree::EventPayload;
 use crate::renderer::{emit_event_full, EventCallback};
@@ -35,9 +43,16 @@ pub(crate) struct SoloDrag {
     data: Arc<serde_json::Value>,
 }
 
+/// The source of the drag in progress.
+struct ActiveSource {
+    id: u64,
+    /// Where `dragEnd` goes, when the source listens for it.
+    end: Option<Option<EventCallback>>,
+}
+
 thread_local! {
-    /// The source element of the drag in progress, set when it starts.
-    static ACTIVE_SOURCE: RefCell<Option<u64>> = const { RefCell::new(None) };
+    /// Set when a drag starts, taken when it ends.
+    static ACTIVE_SOURCE: RefCell<Option<ActiveSource>> = const { RefCell::new(None) };
     /// Listening targets the pointer is over, so `dragLeave` fires once on the
     /// way out and once more when the drag ends over them.
     static INSIDE: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
@@ -46,6 +61,60 @@ thread_local! {
 /// Whether the element asked to be draggable.
 pub(crate) fn is_draggable(element: &RetainedElement) -> bool {
     element.custom_props.get("draggable").and_then(|v| v.as_bool()) == Some(true)
+}
+
+/// The files the element offers other apps while it is dragged.
+fn drag_files(element: &RetainedElement) -> Vec<PathBuf> {
+    element
+        .custom_props
+        .get("dragFiles")
+        .and_then(|value| value.as_array())
+        .map(|paths| paths.iter().filter_map(|path| path.as_str().map(PathBuf::from)).collect())
+        .unwrap_or_default()
+}
+
+/// The payload for the platform, without the files that no longer exist.
+fn file_payload(files: &[PathBuf]) -> Option<ExternalDragPayload> {
+    let entries: Vec<_> = files
+        .iter()
+        .filter_map(|path| match std::fs::metadata(path) {
+            Ok(metadata) => Some((path.clone(), metadata.is_dir())),
+            Err(error) => {
+                log::warn!("Not dragging {}: {error}", path.display());
+                None
+            }
+        })
+        .collect();
+    (!entries.is_empty()).then(|| ExternalDragPayload::Files(FileDragPaths::new(entries)))
+}
+
+/// Whether this platform can hand a drag to other apps.
+#[napi_derive::napi]
+pub fn can_drag_files_out() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    return gpui::guess_compositor() == "Wayland";
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    cfg!(target_os = "macos")
+}
+
+/// Emits `dragEnd` for a drag that ended in another app, or was cancelled
+/// there. A drag dropped in the window has ended with its mouse up by then.
+pub(crate) fn end_tracker() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        |_, _, window, _| {
+            window.on_mouse_event(|event: &gpui::FileDropEvent, phase, window, _| {
+                if phase != gpui::DispatchPhase::Capture || !matches!(event, gpui::FileDropEvent::Ended) {
+                    return;
+                }
+                let source = ACTIVE_SOURCE.with(|s| s.borrow_mut().take());
+                if let Some(ActiveSource { id, end: Some(callback) }) = source {
+                    emit_with_data(&callback, id, "dragEnd", window.mouse_position(), None);
+                }
+            });
+        },
+    )
+    .absolute()
 }
 
 fn listens(element: &RetainedElement, event: &str) -> bool {
@@ -111,8 +180,11 @@ pub(crate) fn wire(
             .unwrap_or(gpui::hsla(0.0, 0.0, 0.5, 0.5));
         let radius = px(style.and_then(|s| s.border_radius).unwrap_or(0.0) as f32);
         let start_callback = listens(element, "dragStart").then(|| callback.clone());
+        let end_callback = listens(element, "dragEnd").then(|| callback.clone());
         el = el.on_drag(SoloDrag { source: id, data }, move |drag, _offset, window, cx| {
-            ACTIVE_SOURCE.with(|s| *s.borrow_mut() = Some(drag.source));
+            ACTIVE_SOURCE.with(|s| {
+                *s.borrow_mut() = Some(ActiveSource { id: drag.source, end: end_callback.clone() })
+            });
             INSIDE.with(|s| s.borrow_mut().clear());
             if let Some(callback) = &start_callback {
                 emit_with_data(callback, drag.source, "dragStart", window.mouse_position(), Some(&drag.data));
@@ -122,11 +194,15 @@ pub(crate) fn wire(
                 .unwrap_or_else(|| gpui::size(px(0.0), px(0.0)));
             cx.new(|_| DragPreview { size, background, radius })
         });
+        let files = drag_files(element);
+        if !files.is_empty() {
+            el = el.external_drag_payload(move |_: &SoloDrag, _, _| file_payload(&files));
+        }
 
         if listens(element, "dragEnd") {
             let callback = callback.clone();
             let end = Rc::new(move |event: &gpui::MouseUpEvent, cx: &mut gpui::App| {
-                let is_source = ACTIVE_SOURCE.with(|s| *s.borrow() == Some(id));
+                let is_source = ACTIVE_SOURCE.with(|s| s.borrow().as_ref().is_some_and(|source| source.id == id));
                 if is_source && cx.has_active_drag() {
                     ACTIVE_SOURCE.with(|s| s.borrow_mut().take());
                     let callback = callback.clone();
@@ -190,4 +266,23 @@ pub(crate) fn wire(
     }
 
     el
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_payload_skips_missing_files_and_marks_folders() {
+        let folder = std::env::temp_dir().join(format!("solo-drag-files-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a b 世界.txt");
+        std::fs::write(&file, b"x").unwrap();
+
+        let payload = file_payload(&[file.clone(), folder.join("missing"), folder.clone()]);
+        let expected = FileDragPaths::new([(file, false), (folder.clone(), true)]);
+        assert_eq!(payload, Some(ExternalDragPayload::Files(expected)));
+        assert_eq!(file_payload(&[folder.join("missing")]), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

@@ -452,7 +452,11 @@ pub(crate) fn replace_application_commands(
                 );
             }
         });
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| {
+            if !crate::renderer::ask_to_quit() {
+                cx.quit();
+            }
+        });
         // The primary command modifier quits: Command on macOS, Control
         // elsewhere, matching how command shortcuts are parsed above.
         // `KeyBinding::new` uses `Keystroke::parse`, which requires explicit

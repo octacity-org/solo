@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import * as solo from "@solo/solid"
+import { checkDragFiles } from "../desktop.js"
 
 const platform = vi.hoisted(() => ({
   openExternalUrl: vi.fn(),
@@ -8,6 +9,11 @@ const platform = vi.hoisted(() => ({
   moveToTrash: vi.fn(),
   revealPath: vi.fn(),
   openPath: vi.fn(),
+  writeClipboardImage: vi.fn(),
+  readClipboardImage: vi.fn(),
+  writeClipboardFiles: vi.fn(),
+  readClipboardFiles: vi.fn(),
+  canDragFilesOut: vi.fn(),
 }))
 vi.mock("@solo/native", async (original) => ({
   ...await original<typeof import("@solo/native")>(),
@@ -60,6 +66,49 @@ describe("public desktop actions", () => {
     expect(() => solo.openExternalUrl("https://example.com")).toThrow(error)
     expect(() => solo.writeClipboardText("text")).toThrow(error)
     expect(() => solo.readClipboardText()).toThrow(error)
+  })
+})
+
+describe("clipboard images and files", () => {
+  it("passes an image's exact bytes, also from a view into a larger buffer", () => {
+    const data = new Uint8Array([9, 137, 80, 78, 71, 9]).subarray(1, 5)
+    solo.writeClipboardImage({ type: "image/png", data })
+    const [type, bytes] = platform.writeClipboardImage.mock.calls[0]!
+    expect(type).toBe("image/png")
+    expect([...bytes]).toEqual([137, 80, 78, 71])
+  })
+
+  it("rejects malformed images and paths before platform dispatch", () => {
+    for (const image of [undefined, {}, { type: "image/png" }, { type: "image/png", data: "x" }, { type: "image/png", data: new Uint8Array() }])
+      expect(() => solo.writeClipboardImage(image as never)).toThrow(TypeError)
+    for (const paths of [undefined, "/tmp/a", [], ["relative"], ["/tmp/a", 4]])
+      expect(() => solo.writeClipboardFiles(paths as never)).toThrow(TypeError)
+    expect(platform.writeClipboardImage).not.toHaveBeenCalled()
+    expect(platform.writeClipboardFiles).not.toHaveBeenCalled()
+  })
+
+  it("reads images and files, and null when there are none", () => {
+    expect(solo.readClipboardImage()).toBeNull()
+    expect(solo.readClipboardFiles()).toBeNull()
+    const image = { type: "image/png", data: Buffer.from([1, 2]) }
+    platform.readClipboardImage.mockReturnValueOnce(image)
+    expect(solo.readClipboardImage()).toBe(image)
+    platform.readClipboardFiles.mockReturnValueOnce(["/tmp/a b.txt"])
+    expect(solo.readClipboardFiles()).toEqual(["/tmp/a b.txt"])
+  })
+})
+
+describe("dragFiles", () => {
+  it("accepts absolute paths where files can be dragged out", () => {
+    platform.canDragFilesOut.mockReturnValue(true)
+    expect(() => checkDragFiles(["/tmp/a", "/tmp/b c"])).not.toThrow()
+    for (const paths of ["/tmp/a", ["relative"], [1]]) expect(() => checkDragFiles(paths)).toThrow(TypeError)
+  })
+
+  it("throws where they cannot, unless there is nothing to drag", () => {
+    platform.canDragFilesOut.mockReturnValue(false)
+    expect(() => checkDragFiles(["/tmp/a"])).toThrow(/supported only on macOS/)
+    for (const none of [undefined, null, []]) expect(() => checkDragFiles(none)).not.toThrow()
   })
 })
 

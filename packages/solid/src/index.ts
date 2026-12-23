@@ -1,7 +1,7 @@
 // Solo — Solid bindings for Solo.
 
 export { openWindow, render } from "./root.js"
-export type { AppWindow, CloseRequestHandler, OpenWindowOptions, Root, RenderOptions, WindowBackground } from "./root.js"
+export type { AppWindow, CloseRequestHandler, OpenWindowOptions, Root, QuitRequestHandler, RenderOptions, WindowBackground } from "./root.js"
 export type { WindowPlacement } from "@solo/native"
 export { registerApplicationCommand } from "./commands.js"
 export { configureMenuBar } from "./menu-bar.js"
@@ -12,14 +12,19 @@ export { createContextMenu } from "./context-menu.js"
 export type { ContextMenu, ContextMenuAnchor, ContextMenuItem } from "./context-menu.js"
 export type { ApplicationCommand } from "./commands.js"
 export {
+  canDragFilesOut,
   moveToTrash,
   openExternalUrl,
   openPath,
+  readClipboardFiles,
+  readClipboardImage,
   readClipboardText,
   revealPath,
+  writeClipboardFiles,
+  writeClipboardImage,
   writeClipboardText,
 } from "./desktop.js"
-export type { TrashResult } from "./desktop.js"
+export type { ClipboardImage, TrashResult } from "./desktop.js"
 export {
   credentials,
   deleteCredential,

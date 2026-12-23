@@ -734,6 +734,30 @@ const APPLICATION_QUIT_REQUESTED_EVENT: &str = "applicationQuitRequested";
 #[cfg(any(target_os = "macos", ui_thread))]
 const WORKER_QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Element-0 event for a user's request to quit, sent instead of quitting
+/// while the app has a quit guard.
+#[cfg(any(target_os = "macos", ui_thread))]
+const QUIT_REQUESTED_EVENT: &str = "quitRequested";
+
+/// Whether the app decides about quit requests; see `set_quit_guard`.
+#[cfg(any(target_os = "macos", ui_thread))]
+static QUIT_GUARDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hand a user's quit request to the app if it has a quit guard. False means
+/// nobody was asked, so the caller quits. Never waits for JS.
+#[cfg(any(target_os = "macos", ui_thread))]
+pub(crate) fn ask_to_quit() -> bool {
+    if !QUIT_GUARDED.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    let callback = app_event_callback();
+    if callback.is_none() {
+        return false;
+    }
+    emit_event_full(&callback, 0, QUIT_REQUESTED_EVENT, |_| {});
+    true
+}
+
 /// End the process from the main thread after the cleanup `on_app_quit` does.
 #[cfg(target_os = "macos")]
 fn exit_process(code: i32) -> ! {
@@ -1066,6 +1090,7 @@ fn reattach_macos_application(config: MacWindowConfig, cx: &mut gpui::App) -> Re
             .ok();
     }
     crate::application_commands::reset_application_commands(config.callback.clone(), cx)?;
+    QUIT_GUARDED.store(false, std::sync::atomic::Ordering::SeqCst);
     crate::dock::reset(cx);
     cx.set_quit_mode(quit_mode_for_options(&config.options));
     let callback = config.callback.clone();
@@ -1928,10 +1953,14 @@ pub(crate) fn show_main_window_from_menu() -> Result<()> {
     })))
 }
 
-/// The status item's Quit item: end the loop, which exits the process as the
-/// window's close button does once the last window is gone.
+/// The status item's Quit item: ask the app if it has a quit guard. Otherwise
+/// end the loop, which exits the process as the window's close button does once
+/// the last window is gone.
 #[cfg(ui_thread)]
 pub(crate) fn quit_from_menu() -> Result<()> {
+    if ask_to_quit() {
+        return Ok(());
+    }
     post_ui_command(UiCommand::App(Box::new(|cx| cx.quit())))
 }
 
@@ -2946,6 +2975,25 @@ impl SoloRenderer {
             let _ = window_id;
             Err(Error::from_reason(
                 "Maximized window state is supported only on macOS, Linux and Windows",
+            ))
+        }
+    }
+
+    /// Opt the app in or out of quit requests: while guarded, a user's request
+    /// to quit leaves it running and emits `quitRequested` on element 0.
+    /// `quitApplication` always quits.
+    #[napi]
+    pub fn set_quit_guard(&self, guarded: bool) -> Result<()> {
+        #[cfg(any(target_os = "macos", ui_thread))]
+        {
+            QUIT_GUARDED.store(guarded, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", ui_thread)))]
+        {
+            let _ = guarded;
+            Err(Error::from_reason(
+                "Quit requests are supported only on macOS, Linux and Windows",
             ))
         }
     }

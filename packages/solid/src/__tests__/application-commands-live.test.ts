@@ -102,6 +102,45 @@ describe.skipIf(process.platform !== "darwin")("packaged background lifecycle", 
     }
   }, 60_000)
 
+  it("asks onQuitRequest on Cmd+Q and on a system quit, then quits when told", async () => {
+    const packager = fileURLToPath(new URL("./fixtures/package-commands.ts", import.meta.url))
+    const { stdout } = await promisify(execFile)("bun", [packager, "background-lifecycle"], { timeout: 30_000 })
+    const executable = stdout.match(/^commands-executable:(.+)$/m)?.[1]
+    expect(executable).toBeTruthy()
+    for (const handled of [true, false]) {
+      const child = spawn(executable!, [], { env: { ...process.env, SOLO_QUIT_REQUEST: handled ? "1" : "0" }, stdio: ["pipe", "pipe", "inherit"] })
+      const watchdog = setTimeout(() => child.kill("SIGKILL"), 20_000)
+      const exit = new Promise<unknown>((resolve) => child.once("exit", (code, signal) => resolve(code ?? signal)))
+      try {
+        const app = await connectStdio({
+          write: (chunk) => { child.stdin.write(chunk) },
+          feed: (listener) => { child.stdout.on("data", (chunk) => listener(String(chunk))) },
+          close: async () => { child.kill() },
+        })
+        const requests = () => app.getByTestId("quit-requests").textContent()
+        await expect.poll(async () => (await app.getByTestId("close").bounds()).height, { timeout: 5_000 }).toBeGreaterThan(0)
+        if (handled) {
+          await app.call("keyDown", { key: "cmd-q" })
+          await expect.poll(requests).toBe("Quit requests: 1")
+          // Ignored while the first request is pending.
+          await app.call("keyDown", { key: "cmd-q" })
+          await app.getByTestId("keep-running").click()
+          // The Apple event that Quit in the Dock menu and logging out send.
+          await promisify(execFile)("osascript", ["-l", "JavaScript", "-e",
+            `ObjC.import("AppKit"); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${child.pid}).terminate`])
+          await expect.poll(requests, { timeout: 5_000 }).toBe("Quit requests: 2")
+          void app.getByTestId("quit").click().catch(() => {})
+        } else {
+          void app.call("keyDown", { key: "cmd-q" }).catch(() => {})
+        }
+        expect(await exit).toBe(0)
+      } finally {
+        clearTimeout(watchdog)
+        child.kill("SIGKILL")
+      }
+    }
+  }, 90_000)
+
   it("preserves default last-window-close termination", async () => {
     const packager = fileURLToPath(new URL("./fixtures/package-commands.ts", import.meta.url))
     const { stdout } = await promisify(execFile)("bun", [packager, "background-lifecycle"], { timeout: 30_000 })

@@ -362,6 +362,50 @@ describe("openWindow", () => {
     expect(renderer.calls.at(-1)).toEqual(["guard", false, undefined])
   })
 
+  it("routes quit requests to onQuitRequest until the app decides", async () => {
+    class QuitRenderer extends LifecycleRenderer {
+      setQuitGuard(guarded: boolean): void {
+        this.calls.push(`guard ${guarded}`)
+      }
+    }
+    const renderer = new QuitRenderer()
+    const request = () => handleSoloEvent({ elementId: 0, eventType: "quitRequested" } as never)
+    let requests = 0
+    let decide!: (quit: boolean) => void
+    const root = render(() => <Text>main</Text>, {
+      renderer,
+      onQuitRequest: async () => {
+        requests++
+        if (await new Promise<boolean>((resolve) => (decide = resolve))) root.quitApplication()
+      },
+    })
+    expect(renderer.calls).toEqual(["guard true"])
+
+    request()
+    request() // Ignored while the first one is pending.
+    expect(requests).toBe(1)
+    decide(false)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(renderer.calls).toEqual(["guard true"])
+
+    request()
+    expect(requests).toBe(2)
+    decide(true)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(renderer.calls).toEqual(["guard true", "quit"])
+
+    // Remounting without a handler lifts the guard.
+    render(() => <Text>plain</Text>, { renderer }).unmount()
+    expect(renderer.calls.at(-1)).toBe("guard false")
+    request()
+    expect(requests).toBe(2)
+
+    // Without a handler native is never involved.
+    const plain = new QuitRenderer()
+    render(() => <Text>plain</Text>, { renderer: plain }).unmount()
+    expect(plain.calls).toEqual([])
+  })
+
   it("tells native when a window's onCloseRequest keeps it open", async () => {
     class DeclineRenderer extends WindowsRenderer {
       setWindowCloseGuard(): void {}

@@ -1235,6 +1235,7 @@ impl gpui::Render for SoloView {
                 }))
                 .child(selection_frame_reset(self.selection.clone()))
                 .child(crate::automation::bounds_frame_reset())
+                .child(crate::drag::end_tracker())
                 .child(result)
                 .child(scroll_change_reporter(cx))
                 .child(layout_reporter(cx))

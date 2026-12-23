@@ -55,12 +55,42 @@ supported case.
 
 ## Current boundaries
 
-- A `<webview>` is a native view composited above GPUI, so files dragged over
-  it go to the web view, not to Solo. The elements underneath or around it
-  receive no drop or highlight in that area.
-- Only incoming drops are supported. Dragging files out of the app is not.
-  Dragging elements within the app is separate: see `draggable` and
+- On Linux and Windows a `<webview>` is a native view above GPUI, so files
+  dragged over it go to the web view, not to Solo. The elements underneath or
+  around it receive no drop or highlight in that area.
+- Dragging elements within the app is separate: see `draggable` and
   `onDrop` under "Drag and drop" in the README.
+
+## Dragging files out
+
+A `draggable` element with `dragFiles` offers those files to other apps, for
+example to copy them into a Finder window or attach them to a message:
+
+```tsx
+import { canDragFilesOut } from "@solo/solid"
+
+<View
+  draggable
+  dragData={file.id}
+  dragFiles={canDragFilesOut() ? [file.path] : undefined}
+>
+  <Text>{file.name}</Text>
+</View>
+```
+
+- `dragFiles` lists absolute paths of files and folders that exist on disk.
+  Paths that are gone when the drag leaves the window are skipped. Content
+  that is not on disk yet cannot be dragged out.
+- Inside the window nothing changes: it is the in-app drag, with `dragData`
+  and `onDrop`. When the pointer leaves the window, the system takes the drag
+  over and shows the files' icons. Moving back in resumes the in-app drag.
+- Other apps are offered a copy, so the originals stay where they are.
+- `onDragEnd` fires once, wherever the drag ends. It does not say whether
+  another app took the files.
+
+It works on macOS and on Linux under Wayland. GPUI has no outgoing drag on X11
+or Windows: there `canDragFilesOut()` is `false` and setting `dragFiles` to a
+non-empty list throws.
 
 ## Testing
 

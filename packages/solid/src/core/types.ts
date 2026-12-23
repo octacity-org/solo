@@ -387,6 +387,8 @@ export interface NativeRenderer {
   getWindowDocumentPath?(windowId?: number): string | null
   /** Open the Emoji & Symbols picker (the Character Viewer) for the window. */
   showCharacterPalette?(windowId?: number): void
+  /** Guarded, a user's request to quit emits `quitRequested` instead of quitting. */
+  setQuitGuard?(guarded: boolean): void
   quitApplication?(): void
   /** Content size in logical pixels. */
   getWindowSize?(windowId?: number): { width: number; height: number }

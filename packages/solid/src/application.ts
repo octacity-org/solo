@@ -50,8 +50,8 @@ export function shouldAutoHideScrollbars(): boolean {
 
 /**
  * Quit, then open the application again once this process has exited
- * (macOS). The app quits the same way as with Cmd+Q. Works only in a
- * packaged `.app`; anywhere else it throws and the app keeps running.
+ * (macOS). It does not call `onQuitRequest`. Works only in a packaged `.app`;
+ * anywhere else it throws and the app keeps running.
  */
 export function restartApplication(): void {
   native.restartApplication()

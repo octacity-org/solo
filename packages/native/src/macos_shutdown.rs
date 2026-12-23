@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSApplication, NSApplicationDelegate, NSApplicationTerminateReply};
-use objc2_foundation::{NSObject, NSObjectProtocol};
+use objc2_foundation::{NSAppleEventManager, NSObject, NSObjectProtocol};
 
 struct DelegateIvars {
     original: Retained<ProtocolObject<dyn NSApplicationDelegate>>,
@@ -32,6 +32,14 @@ define_class!(
     unsafe impl NSApplicationDelegate for SoloShutdownDelegate {
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            // Quit in the Dock menu, logging out and shutting down arrive as
+            // an Apple event. Every other call follows a decision to quit:
+            // quitApplication, or the last window closing.
+            if NSAppleEventManager::sharedAppleEventManager().currentAppleEvent().is_some()
+                && crate::renderer::ask_to_quit()
+            {
+                return NSApplicationTerminateReply::TerminateCancel;
+            }
             crate::context_menu::cancel_all();
             if crate::context_menu::has_pending_cleanup() {
                 QUIT_PENDING.set(true);

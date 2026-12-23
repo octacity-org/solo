@@ -13,6 +13,7 @@
 import { createRenderer } from "@solidjs/universal"
 import { flush } from "solid-js"
 import { For, Show, Switch, Match, Repeat, Reveal, Loading } from "solid-js"
+import { checkDragFiles } from "./desktop.js"
 import type { Element as SolidElement } from "solid-js"
 import type { EventPayload, WindowPlacement } from "@solo/native"
 import {
@@ -375,6 +376,7 @@ function setProperty(
     }
   }
   if (value === prev) return
+  if (name === "dragFiles") checkDragFiles(value)
   r.setCustomProp(
     node.id,
     name,

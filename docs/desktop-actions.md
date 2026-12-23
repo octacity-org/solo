@@ -38,7 +38,7 @@ to open and when to ask their users.
 Unicode text, including empty strings and multiline text. It uses the same
 AppKit pasteboard as GPUI's existing copy/paste implementation, but checks the
 write result instead of discarding failures. Existing selection-copy shortcuts
-are unchanged. Rich clipboard formats are not exposed.
+are unchanged. Rich text and HTML are not exposed.
 
 A rejected pasteboard write throws; macOS may already have cleared the previous
 clipboard contents when that happens. Do not assume clipboard writes are
@@ -65,6 +65,50 @@ On Linux and Windows both clipboard functions use GPUI's platform clipboard
 (the X11 selection, Wayland data device, or Windows clipboard). Reading follows
 the same rule, except that GPUI cannot distinguish an empty text item from a
 clipboard without text, so an empty clipboard also reads as `null` there.
+
+## Images
+
+```ts
+import { readClipboardImage, writeClipboardImage } from "@solo/solid"
+
+writeClipboardImage({ type: "image/png", data: await Bun.file(path).bytes() })
+
+const image = readClipboardImage()
+if (image) await Bun.write(`pasted.${image.type.split("/")[1]}`, image.data)
+```
+
+An image is `{ type, data }`: a MIME type and the bytes of the image file, as
+a `Uint8Array`. The bytes cross between native code and JavaScript as binary
+data, never as JSON, and Solo does not decode or convert them. The types are
+`image/png`, `image/jpeg`, `image/webp`, `image/gif`, `image/svg+xml`,
+`image/bmp` and `image/tiff`; writing any other type throws. PNG is the one
+other apps are most likely to accept.
+
+`readClipboardImage()` returns `null` when there is no image. When the
+clipboard offers several formats, it returns the first of the list above, so a
+macOS screenshot reads as PNG. Treat the bytes as untrusted input.
+
+## Files
+
+```ts
+import { readClipboardFiles, writeClipboardFiles } from "@solo/solid"
+
+const paths = readClipboardFiles() // files copied in Finder, or null
+writeClipboardFiles(["/Users/me/Downloads/report.pdf"]) // paste them in Finder
+```
+
+Paths are absolute, and may be folders. `writeClipboardFiles` throws for an
+empty list and for a path that is not absolute or does not exist, before it
+touches the clipboard.
+
+| | Read image | Write image | Read files | Write files |
+|---|---|---|---|---|
+| macOS | yes | yes | yes | yes |
+| Windows | yes | yes | yes | throws |
+| Linux | yes | throws | throws | throws |
+
+The gaps are GPUI's: its Linux clipboard writes only text, and it ignores files
+on every platform but reads them on Windows. macOS uses AppKit directly.
 
 ## Showing and opening files
 
@@ -134,8 +178,8 @@ Windows may permanently delete the item without confirmation if it cannot be rec
 ## Verification
 
 Rust tests cover URL parsing, absolute and existing path checks, a real
-private-pasteboard Unicode round trip and a pasteboard without text, without
-touching the user's clipboard,
+private-pasteboard round trip of Unicode text, every image type and files, and
+a pasteboard without text, without touching the user's clipboard,
 and trashing a real file and folder (removed from the Trash afterwards). Public
 API tests check argument types,
 unchanged text delivery, and error propagation. The packaged regression checks
@@ -159,3 +203,7 @@ opening another application. **Show test file in Finder** must open a Finder
 window with `Solo Path Check.txt` selected, and **Open test file** must open it
 in the default text editor. **Move test file to Trash** must report success,
 and Finder's Trash must show `Solo Trash Check.txt` with **Put Back** available.
+Take a screenshot to the clipboard and choose **Paste image or files**: it must
+report a PNG, which then pastes into another app. With files copied in Finder,
+it must list their paths. Drag **Drag two files to Finder** onto a Finder
+window: both text files must arrive, and the status must read "Drag ended".

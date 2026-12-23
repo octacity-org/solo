@@ -248,8 +248,9 @@ every pointer move (with `x`, `y` and `data`, to work out an insertion
 point) and `onDragLeave` when the pointer leaves or the drag ends over
 them. Only the innermost target under the pointer gets `onDrop`. The
 `dragOver` style applies while an in-app drag hovers the element. A click
-that does not move is still a click. Dragging files out of the app is not
-supported yet. [`examples/tasks`](examples/tasks) reorders its rows this
+that does not move is still a click. With `dragFiles`, the element's files
+can also be dropped into other apps, on macOS and Wayland; see
+[Dropping files onto elements](docs/file-drop.md#dragging-files-out). [`examples/tasks`](examples/tasks) reorders its rows this
 way.
 
 **Form controls.** Solo ships controlled form components. Each takes its
