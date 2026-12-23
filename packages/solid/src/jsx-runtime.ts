@@ -191,6 +191,16 @@ export interface TextEditorProps extends SoloIntrinsicProps {
   captureKeys?: string[]
 }
 
+/// `<input>`: a single-line editor.
+export interface InputProps extends TextEditorProps {
+  /**
+   * Draw a bullet per character, for passwords. Events and the controller
+   * still give the real text, Copy and Cut do nothing, and word movement
+   * treats the text as one word. May change while the input is mounted.
+   */
+  masked?: boolean
+}
+
 /// `<data-grid>`: the native grid behind `DataGrid`, which maps its events
 /// to plain objects. Use `DataGrid` unless you need the raw payloads.
 export interface DataGridElementProps extends SoloIntrinsicProps {
@@ -287,7 +297,7 @@ export namespace JSX {
     img: SoloIntrinsicProps
     svg: SoloIntrinsicProps
     canvas: CanvasProps
-    input: TextEditorProps
+    input: InputProps
     textarea: TextEditorProps
     anchored: SoloIntrinsicProps
     code: SoloIntrinsicProps
