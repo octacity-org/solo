@@ -3,7 +3,7 @@
 /// These stay independent of Solid because they describe the native mutation
 /// protocol and the style vocabulary that Rust's `apply_styles` understands.
 
-import type { WindowOptions } from "@solo/native"
+import type { WindowOptions, WindowPlacement } from "@solo/native"
 
 export type DimensionValue = number | string
 
@@ -390,6 +390,8 @@ export interface NativeRenderer {
   quitApplication?(): void
   /** Content size in logical pixels. */
   getWindowSize?(windowId?: number): { width: number; height: number }
+  /** Where the window is, or returns to when maximized or fullscreen. */
+  getWindowPlacement?(windowId?: number): WindowPlacement
   setWindowTitle?(title: string, windowId?: number): void
   setDebugFrameOverlay?(mode: DebugFrameOverlayMode): string
   getDebugFrameOverlay?(): string

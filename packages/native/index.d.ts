@@ -82,6 +82,11 @@ export declare class SoloRenderer {
    */
   getWindowSize(windowId?: number | undefined | null): WindowSize
   /**
+   * Where the main window, or the window `window_id`, is: values the
+   * window options take to reopen it there.
+   */
+  getWindowPlacement(windowId?: number | undefined | null): WindowPlacement
+  /**
    * Enter or leave native fullscreen on the main window, or the window
    * `window_id`. The transition is animated.
    */
@@ -382,6 +387,8 @@ export declare class TestSoloRenderer {
   getWindowDocumentPath(windowId?: number | undefined | null): string | null
   /** Content size of the main window, or of the window `window_id`. */
   getWindowSize(windowId?: number | undefined | null): WindowSize
+  /** Where the main window, or the window `window_id`, is. */
+  getWindowPlacement(windowId?: number | undefined | null): WindowPlacement
   /** JSON array of the trees of the windows opened with `openWindow`. */
   getWindowAutomationTrees(): string
   setApplicationCommands(json: string): void
@@ -591,8 +598,8 @@ export declare class TestSoloRenderer {
 export declare function addRecentDocument(path: string): void
 
 /**
- * Play the system alert sound: `NSBeep` on macOS, the X11 or Wayland bell of
- * an open window on Linux.
+ * Play the system alert sound: `NSBeep` on macOS, `MessageBeep(MB_OK)` on
+ * Windows, and the X11 or Wayland bell of an open window on Linux.
  */
 export declare function beep(): void
 
@@ -1108,6 +1115,31 @@ export interface WindowOptions {
    * the main screen. Opening fails when no connected screen has the id.
    */
   screen?: string
+  /**
+   * Left edge of the window from its screen's left edge, in the
+   * coordinates `getScreens()` and `getWindowPlacement()` use. Needs `y`;
+   * without both the window opens centered. Wayland ignores them.
+   */
+  x?: number
+  /** Top edge of the window from its screen's top edge. */
+  y?: number
+}
+
+export interface WindowPlacement {
+  /**
+   * Left edge from the screen's left edge. Unset on Wayland, where a client
+   * cannot learn its position.
+   */
+  x?: number
+  /** Top edge from the screen's top edge; unset like `x`. */
+  y?: number
+  /** Content size, as the `width` and `height` window options take it. */
+  width: number
+  height: number
+  /** The `id` of the window's screen in `getScreens()`. */
+  screen?: string
+  maximized: boolean
+  fullscreen: boolean
 }
 
 export interface WindowSize {

@@ -1,11 +1,16 @@
 //! `<webview>` — a native web view embedded in a Solo window.
 //!
-//! The view does not paint web content. It returns a GPUI placeholder that
-//! takes part in normal layout, and hands its post-layout bounds to the
-//! native-view registry, which owns the real native view: a WKWebView (an
-//! AppKit NSView) on macOS, or a WebKitGTK child of the GPUI X11 window on
-//! Linux. GPUI keeps ownership of layout; AppKit/WebKit keep ownership of
-//! pixels and input.
+//! The view does not paint web content; the native-view registry owns the real
+//! native view. GPUI keeps ownership of layout, the web engine of pixels and
+//! input.
+//!
+//! On macOS the view is a WKWebView inside a `gpui::NativeView`, which GPUI
+//! composites beneath its own content: elements painted after the webview
+//! cover it and take their own input. GPUI also moves, clips and hides it.
+//!
+//! On Linux/X11 and Windows the view is a child window above GPUI's surface.
+//! The element returns a placeholder that takes part in normal layout and
+//! hands its post-layout bounds to the registry:
 //!
 //! ```text
 //! <webview url=…>
@@ -13,24 +18,25 @@
 //!     → WebviewPlaceholder (gpui::Element: layout + bounds capture)
 //!       → prepaint(bounds)
 //!         → native_view::with_registry(… update_frame …)
-//!           → NSView.setFrame: (macOS) / XMoveResizeWindow (Linux)
+//!           → XMoveResizeWindow (Linux) / SetBounds (Windows)
 //! ```
 use std::cell::RefCell;
 
 use gpui::prelude::*;
+use gpui::Window;
+#[cfg(not(target_os = "macos"))]
 use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    Pixels, Style, Window,
+    Pixels, Style,
 };
 
 use crate::custom_elements::{CustomElement, CustomElementFactory, CustomRenderContext};
-#[cfg(target_os = "macos")]
-use crate::native_view::to_native_frame;
 use crate::renderer::EventCallback;
 
 /// Reserve the element's box. `relative(1.)` on both axes means the placeholder
 /// fills whatever the retained tree's style gave it, so `<webview>` honours
 /// `width: "100%"` and `flexGrow` like any other element.
+#[cfg(not(target_os = "macos"))]
 fn placeholder_style() -> Style {
     let mut style = Style::default();
     style.size.width = gpui::relative(1.).into();
@@ -54,6 +60,7 @@ thread_local! {
 /// The error for a Wayland window, delivered as the `loadError` event (once
 /// per element) and the log, since a placeholder cannot throw from inside a
 /// draw.
+#[cfg(not(target_os = "macos"))]
 pub(crate) const WAYLAND_ERROR: &str =
     "<webview> is not supported on Wayland; it embeds a WebKitGTK window, which needs X11";
 
@@ -66,7 +73,7 @@ pub(crate) const WEBKIT_FEATURE_ERROR: &str =
 /// The unsupported-platform error, delivered as the `loadError` event (once
 /// per element) and the log, since a placeholder cannot throw from inside a
 /// draw.
-fn report_unsupported(element_id: u64, callback: &Option<EventCallback>, message: &str) {
+pub(crate) fn report_unsupported(element_id: u64, callback: &Option<EventCallback>, message: &str) {
     let first = REPORTED_UNSUPPORTED.with(|reported| reported.borrow_mut().insert(element_id));
     if !first {
         return;
@@ -78,10 +85,11 @@ fn report_unsupported(element_id: u64, callback: &Option<EventCallback>, message
     });
 }
 
-/// The GPUI element that occupies layout space for a WKWebView.
+/// The GPUI element that occupies layout space for a child web view window.
 ///
 /// Created fresh by `WebviewElement::render` every frame and discarded after
 /// paint; all durable state lives in the registry, keyed by element ID.
+#[cfg(not(target_os = "macos"))]
 struct WebviewPlaceholder {
     element_id: u64,
     url: Option<String>,
@@ -94,16 +102,15 @@ struct WebviewPlaceholder {
 
 /// Which kind of host window GPUI gave this placeholder.
 ///
-/// macOS mounts under the `GPUIView` (an `NSView *`) above GPUI's layer.
 /// Linux mounts a WebKitGTK child under the X window: its XID is server-wide,
 /// so the webview thread can parent a child under it on its own display —
 /// `mount` is handed it as an opaque pointer and copies the id straight out.
 /// A Wayland window has no such handle: embedding another toolkit's surface
 /// is impossible there, so the placeholder reports an error instead of
 /// mounting anything.
+#[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Host {
-    AppKit(*mut std::ffi::c_void),
     X11(u64),
     #[cfg(target_os = "windows")]
     Win32(isize),
@@ -111,6 +118,7 @@ enum Host {
     Unavailable,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl WebviewPlaceholder {
     /// Resolve the host for Solo's GPUI window.
     ///
@@ -126,7 +134,6 @@ impl WebviewPlaceholder {
             return Host::Unavailable;
         };
         match handle.as_raw() {
-            RawWindowHandle::AppKit(appkit) => Host::AppKit(appkit.ns_view.as_ptr()),
             RawWindowHandle::Xcb(xcb) => Host::X11(xcb.window.get() as u64),
             #[cfg(target_os = "windows")]
             RawWindowHandle::Win32(win32) => Host::Win32(win32.hwnd.get()),
@@ -136,6 +143,7 @@ impl WebviewPlaceholder {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Element for WebviewPlaceholder {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -197,24 +205,18 @@ impl Element for WebviewPlaceholder {
                 log::warn!("webview: window has no native handle yet");
                 return;
             }
-            Host::AppKit(_) | Host::X11(_) => {}
+            Host::X11(_) => {}
             #[cfg(target_os = "windows")]
             Host::Win32(_) => {}
         }
 
-        // macOS: AppKit frames are bottom-left points, so flip. Linux: X is
-        // top-left physical pixels, so scale and keep the origin as is.
+        // Linux: X is top-left physical pixels, so scale and keep the origin.
         // Windows: WebView2 bounds are top-left physical client pixels.
         let frame = {
             let x = f32::from(bounds.origin.x);
             let y = f32::from(bounds.origin.y);
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
-            #[cfg(target_os = "macos")]
-            {
-                let content_height = window.viewport_size().height;
-                to_native_frame(x, y, width, height, f32::from(content_height))
-            }
             #[cfg(target_os = "linux")]
             {
                 let scale = window.scale_factor();
@@ -241,7 +243,6 @@ impl Element for WebviewPlaceholder {
         // `native_view/webview_linux.rs`): the mount reads it immediately.
         // On Windows it carries the parent Win32 HWND.
         let host_ptr = match host {
-            Host::AppKit(ptr) => ptr,
             Host::X11(id) => id as *mut std::ffi::c_void,
             #[cfg(target_os = "windows")]
             Host::Win32(hwnd) => hwnd as *mut std::ffi::c_void,
@@ -256,12 +257,6 @@ impl Element for WebviewPlaceholder {
 
         crate::native_view::with_registry(|registry| {
             registry.ensure_mounted(element_id, host_ptr, || {
-                #[cfg(target_os = "macos")]
-                {
-                    Box::new(crate::native_view::webview::MacWebView::new(
-                        element_id, callback,
-                    )) as Box<dyn crate::native_view::NativeViewInstance>
-                }
                 #[cfg(all(target_os = "linux", feature = "webview-linux"))]
                 {
                     Box::new(crate::native_view::webview::LinuxWebView::new(
@@ -330,15 +325,46 @@ impl WebviewElement {
             callback: None,
         }
     }
+
+    /// The WKWebView as a GPUI element, created on first use and brought up to
+    /// date with the props. `None` if GPUI refused the view, which was reported.
+    #[cfg(target_os = "macos")]
+    fn native_view(
+        &self,
+        intercept_navigation: bool,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Option<gpui::NativeView> {
+        use crate::native_view::{NativeViewInstance, webview::MacWebView};
+
+        crate::native_view::with_registry(|registry| {
+            registry.ensure_mounted(self.id, std::ptr::null_mut(), || {
+                let mut view = MacWebView::new(self.id, self.callback.clone());
+                view.attach(window, cx);
+                Box::new(view) as Box<dyn NativeViewInstance>
+            });
+            registry.set_navigation_interception(self.id, intercept_navigation);
+            registry.set_webview_source(
+                self.id,
+                self.url.as_deref(),
+                self.html.as_deref(),
+                self.base_url.as_deref(),
+            );
+            registry.set_content(self.id, "userAgent", self.user_agent.as_deref());
+            registry.gpui_view(self.id, cx)
+        })
+    }
 }
 
 impl CustomElement for WebviewElement {
     fn render(
         &mut self,
         ctx: CustomRenderContext,
-        _window: &mut Window,
-        _cx: &mut gpui::Context<crate::renderer::SoloView>,
+        window: &mut Window,
+        cx: &mut gpui::Context<crate::renderer::SoloView>,
     ) -> gpui::AnyElement {
+        #[cfg(not(target_os = "macos"))]
+        let _ = (window, cx);
         self.callback = ctx.event_callback.clone();
 
         // The style from JSX (flexGrow, minHeight, …) is applied to the wrapper
@@ -356,8 +382,17 @@ impl CustomElement for WebviewElement {
             wrapper = wrapper.relative();
         }
 
+        let wrapper = wrapper.child(crate::automation::bounds_tracker(self.id));
+        #[cfg(target_os = "macos")]
+        return wrapper
+            // Lets command shortcuts match while the page has the keyboard, so
+            // the view's reserved actions run before the page sees the key.
+            .key_context(crate::application_commands::NATIVE_MENU_CONTEXT)
+            .child(crate::renderer::pointer::native_view_tracker())
+            .children(self.native_view(ctx.events.contains("navigationRequest"), window, cx))
+            .into_any_element();
+        #[cfg(not(target_os = "macos"))]
         wrapper
-            .child(crate::automation::bounds_tracker(self.id))
             .child(WebviewPlaceholder {
                 element_id: self.id,
                 url: self.url.clone(),
@@ -419,7 +454,7 @@ impl CustomElement for WebviewElement {
 
     fn destroy(&mut self) {
         // The only cleanup path that matters: the registry owns the WKWebView,
-        // so releasing it here detaches the AppKit view. Reached on unmount via
+        // so releasing it here detaches the native view. Reached on unmount via
         // `prune_missing` and on app quit via `destroy_all`.
         crate::native_view::with_registry(|registry| registry.destroy(self.id));
         self.callback = None;

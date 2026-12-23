@@ -43,11 +43,14 @@ mod tabs;
 mod decorations;
 mod styles;
 mod view;
-mod pointer;
+mod placement;
+pub(crate) mod pointer;
 mod virtual_list;
 
 pub(crate) use batch::*;
 pub(crate) use build::*;
+pub use placement::WindowPlacement;
+use placement::*;
 pub(crate) use styles::*;
 pub(crate) use view::*;
 use virtual_list::*;
@@ -947,7 +950,7 @@ fn open_secondary_window(root: u64, options: WindowOptions) -> Result<()> {
     app_update(|cx| -> Result<()> {
         let title = options.title.clone().unwrap_or_else(|| "Solo".to_string());
         let display = crate::screens::display_for(options.screen.as_deref(), cx)?;
-        let bounds = centered_window_bounds(&options, display, cx);
+        let bounds = initial_window_bounds(&options, display, cx);
         // One automation clock for the whole app.
         let clock = GPUI_WINDOW
             .with(|window| *window.borrow())
@@ -1004,7 +1007,7 @@ fn open_macos_window(cx: &mut gpui::App) -> Result<gpui::WindowHandle<SoloView>>
         .screen
         .as_deref()
         .and_then(|screen| crate::screens::find(screen, cx));
-    let bounds = centered_window_bounds(&config.options, display, cx);
+    let bounds = initial_window_bounds(&config.options, display, cx);
     let window_options = config.options.clone();
     let tree = config.tree;
     let callback = config.callback;
@@ -1756,11 +1759,17 @@ fn open_window_in_app(
     }
 
     let display = crate::screens::display_for(options.screen.as_deref(), cx)?;
-    let bounds = centered_window_bounds(options, display, cx);
+    let bounds = initial_window_bounds(options, display, cx);
     let titlebar_hidden = options.titlebar_transparent.unwrap_or(false);
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let positioned = options.x.is_some();
     let window = cx
         .open_window(to_gpui_window_options(options, bounds, display), move |window, cx| {
             install_close_guard(window, cx);
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            if positioned {
+                move_x11_window(window, bounds.origin);
+            }
             let view = SoloView::new(tree, callback, title, selection)
                 .with_titlebar_hidden(titlebar_hidden);
             cx.new(move |_| match root {
@@ -2840,13 +2849,14 @@ impl SoloRenderer {
     #[napi]
     pub fn set_window_maximized(&self, maximized: bool, window_id: Option<f64>) -> Result<()> {
         #[cfg(target_os = "macos")]
-        return update_window_in(WindowTarget::from_arg(window_id)?, move |_view, window, _cx| {
-            let window = appkit_window(window)?;
+        // AppKit runs the zoom animation before returning, and GPUI drops the
+        // moves and resizes it reports while the app is borrowed.
+        return with_appkit_window(WindowTarget::from_arg(window_id)?, move |window| {
             if should_toggle_window_zoom(window.isZoomed(), maximized) {
                 window.zoom(None);
             }
             Ok(())
-        })?;
+        });
 
         #[cfg(all(target_os = "windows", ui_thread))]
         return self.query_window(
@@ -2979,6 +2989,31 @@ impl SoloRenderer {
             let _ = window_id;
             Err(Error::from_reason(
                 "Reading the window size is supported only on macOS, Linux and Windows",
+            ))
+        }
+    }
+
+    /// Where the main window, or the window `window_id`, is: values the
+    /// window options take to reopen it there.
+    #[napi]
+    pub fn get_window_placement(&self, window_id: Option<f64>) -> Result<WindowPlacement> {
+        #[cfg(target_os = "macos")]
+        return update_window_in(WindowTarget::from_arg(window_id)?, |view, window, cx| {
+            view.window_placement(window, cx)
+        });
+
+        #[cfg(ui_thread)]
+        return self.query_window(
+            WindowTarget::from_arg(window_id)?,
+            Some("reading the window placement"),
+            |view, window, cx| view.window_placement(window, cx),
+        );
+
+        #[cfg(all(not(target_os = "macos"), not(ui_thread)))]
+        {
+            let _ = window_id;
+            Err(Error::from_reason(
+                "Reading the window placement is supported only on macOS, Linux and Windows",
             ))
         }
     }
@@ -4749,6 +4784,12 @@ pub struct WindowOptions {
     /// Open on this screen, an `id` from `getScreens()` (macOS). Defaults to
     /// the main screen. Opening fails when no connected screen has the id.
     pub screen: Option<String>,
+    /// Left edge of the window from its screen's left edge, in the
+    /// coordinates `getScreens()` and `getWindowPlacement()` use. Needs `y`;
+    /// without both the window opens centered. Wayland ignores them.
+    pub x: Option<f64>,
+    /// Top edge of the window from its screen's top edge.
+    pub y: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -4804,6 +4845,8 @@ impl Default for WindowOptions {
             tabbing_identifier: None,
             use_display_p3: None,
             screen: None,
+            x: None,
+            y: None,
         }
     }
 }
@@ -4831,22 +4874,7 @@ pub(crate) fn validate_window_options(options: &WindowOptions) -> Result<()> {
             "The screen window option is supported only on macOS, Linux and Windows",
         ));
     }
-    Ok(())
-}
-
-/// Bounds centered in the visible area of `display`, or of the main screen.
-fn centered_window_bounds(
-    options: &WindowOptions,
-    display: Option<gpui::DisplayId>,
-    cx: &gpui::App,
-) -> gpui::Bounds<gpui::Pixels> {
-    let width = options.width.unwrap_or(800.0);
-    let height = options.height.unwrap_or(600.0);
-    gpui::Bounds::centered(
-        display,
-        gpui::size(gpui::px(width as f32), gpui::px(height as f32)),
-        cx,
-    )
+    validate_position(options)
 }
 
 fn window_kind(kind: &str) -> Option<gpui::WindowKind> {

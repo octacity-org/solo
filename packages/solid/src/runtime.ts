@@ -14,7 +14,7 @@ import { createRenderer } from "@solidjs/universal"
 import { flush } from "solid-js"
 import { For, Show, Switch, Match, Repeat, Reveal, Loading } from "solid-js"
 import type { Element as SolidElement } from "solid-js"
-import type { EventPayload } from "@solo/native"
+import type { EventPayload, WindowPlacement } from "@solo/native"
 import {
   attachEventHandler,
   clearEventHandlers,
@@ -237,6 +237,7 @@ export function createElement(tag: string, staticProps?: Record<string, unknown>
       isMounted: controller.isMounted,
       ready: controller.ready,
       evaluateJavaScript: controller.evaluateJavaScript,
+      focus: controller.focus,
       allowNavigation: controller.allowNavigation,
       cancelNavigation: controller.cancelNavigation,
     })
@@ -437,6 +438,16 @@ export { For, Show, Switch, Match, Repeat, Reveal, Loading }
 
 // ── Root mounting (container-style render, no window ownership) ──────
 
+type PlacementHandler = (placement: WindowPlacement) => void
+
+/** A window reports its moves and resizes on its root element. */
+function listenForPlacement(rootId: number, handler: PlacementHandler | undefined): void {
+  if (!handler) return
+  attachEventHandler(getSoloRenderer(), rootId, "windowPlacementChange", (event) => {
+    if (event.value) handler(JSON.parse(event.value) as WindowPlacement)
+  })
+}
+
 /**
  * Mount `code` into a fresh root div on the given renderer and return a
  * disposer. Used by the public render() and by tests. The initial batch is
@@ -444,10 +455,12 @@ export { For, Show, Switch, Match, Repeat, Reveal, Loading }
  */
 export function mount(
   code: () => SolidElement,
-  renderer: NativeRenderer
+  renderer: NativeRenderer,
+  onPlacementChange?: PlacementHandler
 ): () => void {
   setSoloRenderer(renderer)
   const rootNode = createElement("div")
+  listenForPlacement(rootNode.id, onPlacementChange)
   renderer.setRoot(rootNode.id)
   const solidDispose = universal.render(code as unknown as () => SoloSolidNode, rootNode)
   const dispose = (): void => {
@@ -467,11 +480,15 @@ export function mount(
  * renderer, IDs and event handlers. The initial batch is committed before
  * returning, so the native side can open a window on `rootId`.
  */
-export function mountWindowRoot(code: () => SolidElement): {
+export function mountWindowRoot(
+  code: () => SolidElement,
+  onPlacementChange?: PlacementHandler
+): {
   rootId: number
   dispose: () => void
 } {
   const rootNode = createElement("div")
+  listenForPlacement(rootNode.id, onPlacementChange)
   const solidDispose = universal.render(code as unknown as () => SoloSolidNode, rootNode)
   flushNow?.()
   return {

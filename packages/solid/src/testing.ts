@@ -10,7 +10,7 @@
 import type { EventPayload } from "@solo/native"
 import { flush as flushSolid } from "solid-js"
 import { clearEventHandlers, handleSoloEvent } from "./core/index.js"
-import type { WindowOptions } from "@solo/native"
+import type { WindowOptions, WindowPlacement } from "@solo/native"
 import { setWindowHost } from "./root.js"
 import { mount as mountTree, resetIdCounter, flushMutations } from "./runtime.js"
 
@@ -43,6 +43,7 @@ interface NativeTestRendererApi {
   requestWindowClose(windowId?: number): void
   declineWindowClose(windowId?: number): void
   getWindowSize(windowId?: number): { width: number; height: number }
+  getWindowPlacement(windowId?: number): WindowPlacement
   resizeWindow(width: number, height: number, windowId?: number): void
   setWindowBackground(background: string, windowId?: number): void
   isWindowFullscreen(windowId?: number): boolean

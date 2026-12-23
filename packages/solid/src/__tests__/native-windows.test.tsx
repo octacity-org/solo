@@ -4,7 +4,7 @@
 import { createSignal } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { handleSoloEvent, registerEventHandler } from "../core/index.js"
-import type { EventPayload } from "@solo/native"
+import type { EventPayload, WindowPlacement } from "@solo/native"
 import { createSolidNativeTestRoot, hasNativeTestRenderer } from "../testing.js"
 import type { SolidNativeTestRoot } from "../testing.js"
 import { Text } from "../components.js"
@@ -75,6 +75,27 @@ describeNative("openWindow on the test renderer", () => {
     expect(() => inspector.resize({ width: Number.NaN, height: 100 })).toThrow(/positive and finite/)
     // Layout follows the new size.
     expect(testRoot.getPaintedText()).toContain("Inspector: 0 none")
+  })
+
+  it("reports a window's placement after it resizes", () => {
+    testRoot.render(() => <Text>main</Text>)
+    const placements: WindowPlacement[] = []
+    const window = openWindow(() => <Text>second</Text>, {
+      width: 320,
+      height: 200,
+      onPlacementChange: (placement) => placements.push(placement),
+    })
+    expect(window.placement()).toMatchObject({
+      width: 320,
+      height: 200,
+      maximized: false,
+      fullscreen: false,
+    })
+    window.resize({ width: 400, height: 260 })
+    for (const event of testRoot.renderer.drainEvents()) handleSoloEvent(event)
+    expect(placements.at(-1)).toMatchObject({ width: 400, height: 260 })
+    expect(placements.at(-1)).toEqual(window.placement())
+    expect(() => openWindow(() => <Text>bad</Text>, { x: 10 })).toThrow(/given together/)
   })
 
   it("changes the background of an open window", () => {

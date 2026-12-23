@@ -1,19 +1,20 @@
 //! Native child-view hosting for Solo.
 //!
 //! Most Solo elements are painted by GPUI. A few cannot be: `<webview>` is a
-//! real WKWebView, an AppKit NSView that has to live in the window's NSView
-//! hierarchy and composite *above* GPUI's opaque Metal surface. GPUI has no
-//! API for hosting a foreign NSView, so Solo owns that bridge here.
+//! real web view that belongs to the platform. GPUI owns layout, the platform
+//! view owns pixels.
 //!
-//! The division of labour is deliberate — GPUI owns layout, AppKit owns
-//! pixels:
+//! On macOS a view is attached through `gpui::NativeView`, which composites it
+//! beneath GPUI's content and places it itself, so this registry only owns
+//! the view and its content. Elsewhere the view is a child window above
+//! GPUI's surface, and Solo places it:
 //!
 //! ```text
 //! retained Solo element
 //!   → GPUI placeholder element (participates in normal layout)
 //!     → prepaint() reports final post-layout bounds
 //!       → registry.update_frame(element_id, frame)
-//!         → NSView.setFrame:
+//!         → XMoveResizeWindow / SetBounds
 //! ```
 //!
 //! Nothing here is driven from JavaScript: bounds arrive from GPUI's own
@@ -126,11 +127,8 @@ impl Task for EvaluateJavaScriptTask {
     }
 }
 
-/// A rectangle in logical points, in the platform's native convention.
-///
-/// On macOS that means a **bottom-left** origin, which is what
-/// `NSView.setFrame:` expects. GPUI measures from the top-left, so every
-/// frame is produced by [`to_native_frame`] rather than by hand.
+/// A rectangle in the host window's physical pixels, measured from its top
+/// left.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct NativeViewFrame {
     pub x: f32,
@@ -145,29 +143,9 @@ impl NativeViewFrame {
     /// A zero-area native view is hidden rather than left mounted: WebKit keeps
     /// compositing layers alive for an empty frame, and an empty WKWebView
     /// still costs a process.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn is_renderable(&self) -> bool {
         self.width > 0.0 && self.height > 0.0
-    }
-}
-
-/// Convert a GPUI rect into the platform's native frame convention.
-///
-/// GPUI lays out from the top-left, AppKit from the bottom-left. Both work in
-/// logical points, so no scale factor is involved — `NSView` frames are points,
-/// not device pixels. `content_height` must be the height of the view the
-/// child is mounted into, i.e. `Window::viewport_size().height`.
-pub fn to_native_frame(
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    content_height: f32,
-) -> NativeViewFrame {
-    NativeViewFrame {
-        x,
-        y: content_height - y - height,
-        width,
-        height,
     }
 }
 
@@ -177,10 +155,12 @@ pub fn to_native_frame(
 /// Every method runs on the main thread; the registry is thread-local
 /// precisely so that holding an AppKit object never implies `Send`.
 pub trait NativeViewInstance {
-    /// Attach to `host` (an `NSView *` on macOS).
+    /// Attach to the `host` window.
     ///
-    /// Called at most once, on the main thread, before any `update_frame`.
-    fn mount(&mut self, host: *mut c_void);
+    /// Called at most once, on the UI thread, before any `update_frame`. The
+    /// macOS webview is attached through GPUI before it is registered, so it
+    /// needs neither this nor `update_frame`.
+    fn mount(&mut self, _host: *mut c_void) {}
 
     /// Move and/or resize to `frame`.
     ///
@@ -190,7 +170,14 @@ pub trait NativeViewInstance {
     /// Visibility is derived from the frame rather than signalled separately:
     /// Solo never skips a subtree during layout, so an element that is
     /// collapsed or clipped always reports a zero-area frame here.
-    fn update_frame(&mut self, frame: NativeViewFrame);
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    fn update_frame(&mut self, _frame: NativeViewFrame) {}
+
+    /// The GPUI element handle of a view that GPUI composites itself.
+    #[cfg(target_os = "macos")]
+    fn gpui_view(&self, _cx: &mut gpui::App) -> Option<gpui::NativeView> {
+        None
+    }
 
     /// Update a content property.
     ///
@@ -283,10 +270,16 @@ impl NativeViewRegistry {
         });
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn update_frame(&mut self, id: u64, frame: NativeViewFrame) {
         if let Some(view) = self.views.get_mut(&id) {
             view.update_frame(frame);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn gpui_view(&self, id: u64, cx: &mut gpui::App) -> Option<gpui::NativeView> {
+        self.views.get(&id)?.gpui_view(cx)
     }
 
     pub fn set_content(&mut self, id: u64, key: &str, value: Option<&str>) {
@@ -375,55 +368,6 @@ pub fn with_registry<R>(f: impl FnOnce(&mut NativeViewRegistry) -> R) -> R {
 mod tests {
     use super::*;
     use std::rc::Rc;
-
-    // ── Coordinate conversion ──────────────────────────────────────────
-    //
-    // These are the load-bearing assertions for the whole bridge: GPUI lays
-    // out from the top-left, AppKit frames from the bottom-left. Getting this
-    // wrong puts the webview off-screen or vertically mirrored, and there is
-    // no way to catch that from a screenshot on a machine without a GPUI
-    // window — so it is tested as pure arithmetic instead.
-
-    #[test]
-    fn flips_the_y_axis_from_gpui_to_appkit() {
-        // A 200x100 box at the top-left of an 800pt-tall window sits 700pt
-        // up from the AppKit origin.
-        assert_eq!(
-            to_native_frame(0.0, 0.0, 200.0, 100.0, 800.0),
-            NativeViewFrame {
-                x: 0.0,
-                y: 700.0,
-                width: 200.0,
-                height: 100.0
-            }
-        );
-    }
-
-    #[test]
-    fn a_box_at_the_bottom_of_gpui_space_maps_to_appkit_zero() {
-        assert_eq!(to_native_frame(0.0, 700.0, 200.0, 100.0, 800.0).y, 0.0);
-    }
-
-    #[test]
-    fn a_full_height_box_starts_at_appkit_zero() {
-        assert_eq!(to_native_frame(0.0, 0.0, 600.0, 800.0, 800.0).y, 0.0);
-    }
-
-    #[test]
-    fn conversion_preserves_x_and_size() {
-        let frame = to_native_frame(37.5, 12.0, 640.0, 480.0, 900.0);
-        assert_eq!(frame.x, 37.5);
-        assert_eq!(frame.width, 640.0);
-        assert_eq!(frame.height, 480.0);
-    }
-
-    #[test]
-    fn conversion_is_its_own_inverse() {
-        // Flipping twice returns the original GPSUI y.
-        let flipped = to_native_frame(10.0, 120.0, 200.0, 50.0, 600.0);
-        let back = to_native_frame(flipped.x, flipped.y, flipped.width, flipped.height, 600.0);
-        assert_eq!(back.y, 120.0);
-    }
 
     #[test]
     fn zero_area_frames_are_not_renderable() {
@@ -514,7 +458,7 @@ mod tests {
         let mut registry = NativeViewRegistry::new();
         registry.ensure_mounted(7, std::ptr::null_mut(), &make);
 
-        let frame = to_native_frame(0.0, 0.0, 100.0, 50.0, 500.0);
+        let frame = NativeViewFrame { x: 0.0, y: 450.0, width: 100.0, height: 50.0 };
         registry.update_frame(7, frame);
 
         assert_eq!(log.borrow().frames, vec![frame]);

@@ -2,6 +2,7 @@
 
 export { openWindow, render } from "./root.js"
 export type { AppWindow, CloseRequestHandler, OpenWindowOptions, Root, RenderOptions, WindowBackground } from "./root.js"
+export type { WindowPlacement } from "@solo/native"
 export { registerApplicationCommand } from "./commands.js"
 export { configureMenuBar } from "./menu-bar.js"
 export type { MenuBarConfiguration, MenuBarItem } from "./menu-bar.js"
