@@ -76,7 +76,7 @@ export default defineConfig({
 ```
 
 Applications import only `@solo/solid`, plus `solid-js` (Solid 2,
-`2.0.0-rc.21`).
+`2.0.6`).
 
 ### Using a release instead of a checkout
 

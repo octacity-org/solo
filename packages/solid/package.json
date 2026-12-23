@@ -1,6 +1,6 @@
 {
   "name": "@solo/solid",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -66,10 +66,10 @@
   "dependencies": {
     "@babel/core": "^7",
     "@solo/native": "workspace:^",
-    "@solidjs/universal": "2.0.0-rc.21",
-    "@solidjs/babel-plugin": "2.0.0-rc.21",
+    "@solidjs/universal": "2.0.6",
+    "@solidjs/babel-plugin": "2.0.5",
     "eventsource-parser": "^4.1.0",
-    "solid-js": "2.0.0-rc.21"
+    "solid-js": "2.0.6"
   },
   "devDependencies": {
     "@babel/parser": "^7.29.7",
