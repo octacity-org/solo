@@ -347,19 +347,20 @@ fn text_editor_bindings(context: &'static str, multiline: bool) -> Vec<KeyBindin
         KeyBinding::new(word[4], SelectWordLeft, context),
         KeyBinding::new(word[5], SelectWordRight, context),
     ]);
-    let [all, copy, cut, paste, undo, redo] = if cfg!(target_os = "macos") {
-        ["cmd-a", "cmd-c", "cmd-x", "cmd-v", "cmd-z", "shift-cmd-z"]
-    } else {
-        ["ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "ctrl-z", "shift-ctrl-z"]
-    };
-    bindings.extend([
-        KeyBinding::new(all, SelectAll, context),
-        KeyBinding::new(copy, Copy, context),
-        KeyBinding::new(cut, Cut, context),
-        KeyBinding::new(paste, Paste, context),
-        KeyBinding::new(undo, Undo, context),
-        KeyBinding::new(redo, Redo, context),
-    ]);
+    let cmd = ["cmd-a", "cmd-c", "cmd-x", "cmd-v", "cmd-z", "shift-cmd-z"];
+    let ctrl = ["ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "ctrl-z", "shift-ctrl-z"];
+    // On macOS, Ctrl has the keys below instead.
+    let chords: &[_] = if cfg!(target_os = "macos") { &[cmd] } else { &[cmd, ctrl] };
+    for &[all, copy, cut, paste, undo, redo] in chords {
+        bindings.extend([
+            KeyBinding::new(all, SelectAll, context),
+            KeyBinding::new(copy, Copy, context),
+            KeyBinding::new(cut, Cut, context),
+            KeyBinding::new(paste, Paste, context),
+            KeyBinding::new(undo, Undo, context),
+            KeyBinding::new(redo, Redo, context),
+        ]);
+    }
     if cfg!(target_os = "macos") {
         // The Emacs-style keys every macOS text field has.
         bindings.extend([
