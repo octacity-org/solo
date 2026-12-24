@@ -77,6 +77,11 @@ impl SelectionState {
         (self.active && self.dragging && self.anchor_key == key).then_some(self.anchor_ix)
     }
 
+    /// Whether the mouse is held down on a selection.
+    pub fn is_dragging(&self) -> bool {
+        self.active && self.dragging
+    }
+
     /// Replace the resolved spans. Returns true when they changed.
     pub fn update_spans(&mut self, spans: Vec<Span>) -> bool {
         if !self.active || self.spans == spans {

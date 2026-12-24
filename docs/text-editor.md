@@ -53,10 +53,26 @@ frame, after layout:
 
 ## Keys
 
-The editor handles its own keys: arrows, Home and End move the caret, and
-the usual chords select, delete words, copy, paste, undo and redo. Enter
-fires `onSubmit`; in a `<textarea>`, Shift+Enter inserts a newline. Tab and
-Shift+Tab move focus to the next and previous focusable element.
+The editor handles its own keys: arrows, Home, End, Page Up and Page Down
+move the caret, and the usual chords select, delete words, copy, paste, undo
+and redo. On macOS those chords use Cmd, and Ctrl+A and Ctrl+E go to the start
+and end of the line, as in other Mac apps; elsewhere they use Ctrl. A double
+click selects a word and a triple click a line, and dragging from either
+extends by words or lines.
+
+Enter fires `onSubmit`; in a `<textarea>`, Shift+Enter inserts a newline. Tab
+and Shift+Tab move focus to the next and previous focusable element. A document
+editor changes both:
+
+```tsx
+<textarea submitOnEnter={false} indent="  " />
+```
+
+- With `submitOnEnter={false}` Enter inserts a newline too, and `onSubmit`
+  does not fire.
+- `indent` is what Tab inserts. With several lines selected, Tab indents each
+  of them. Shift+Tab removes one indent from the caret's line or the selected
+  ones. Each press is one undo step.
 
 `onKeyDown` sees a key only when the editor does nothing with it, such as
 Escape or a function key. To take a key the editor uses, for example while
@@ -110,6 +126,32 @@ which stops other processes from reading keystrokes.
 
 To keep a password between runs, use [credential storage](credentials.md).
 
+## Scrolling
+
+A `<textarea>` that overflows shows a scrollbar. Its ref has the
+`scrollOffset()` and `scrollTo({ y })` of a scrolling `View`, and
+`onScrollChange` reports the position and extent in the same way. A position
+set before the first frame, such as from the `ref` callback, is applied when
+the editor is first drawn, so an app can reopen a document where it was left.
+
+Without one, an editor opens with the caret at the end of `value`, in view.
+
+## Spelling
+
+`spellCheck` underlines misspelled words, once typing pauses and not while the
+caret is still in the word. Only the lines in view are checked. It is off by
+default, and `masked` inputs are never checked.
+
+`getSpelling(offset)` returns the marked word at `offset` as
+`{ start, end, suggestions }`, or `null`, for example to fill a context menu.
+Replace the word with `applyEdits`.
+
+| Platform | Checker |
+|---|---|
+| macOS | The system's. It recognises the language by itself, so a word that is right in another of the user's languages may not be marked. |
+| Linux | Enchant 2, if it is installed, in the language of the user's locale. Without it nothing is marked. |
+| Windows | None: nothing is marked. |
+
 ## The controller
 
 The `ref` of an `<input>` or `<textarea>` is a `TextareaController`. Its
@@ -131,8 +173,11 @@ interface TextareaController {
   setHighlights(
     revision: number,
     highlights: TextHighlight[],
-    options?: { range?: { start: number; end: number } },
+    options?: { range?: { start: number; end: number }; layer?: string },
   ): SetHighlightsResult
+  getSpelling(offset: number): Misspelling | null
+  scrollOffset(): ScrollOffset
+  scrollTo(offset: { x?: number; y?: number }): void
 }
 ```
 
@@ -219,8 +264,16 @@ editor.setHighlights(revision, [
 
 - Each highlight paints `start..end` in the colour the `theme` prop's
   `syntax` palette gives its `token`, such as `keyword`, `string`, `number`
-  or `comment`. Highlights must not overlap.
-- A call replaces every highlight. With `range`, it replaces only those
+  or `comment`.
+- Besides `token`, or instead of it, a highlight can set `color`,
+  `background`, `bold`, `italic`, `underline`, `strikethrough` and `fontSize`
+  (pixels). A line grows to fit its largest text.
+- The highlights of one `layer` must not overlap, but those of different
+  layers may. A layer named in `options` is set and replaced apart from the
+  others, so search matches don't disturb syntax colours:
+  `setHighlights(revision, matches, { layer: "search" })`. Where layers set the
+  same style, the one first used later wins; the default layer is the lowest.
+- A call replaces every highlight of its layer. With `range`, it replaces only those
   inside the range, keeping the parts of any that cross its edges, so an
   incremental highlighter sends only the lines it re-highlighted. Every one
   of `highlights` must lie inside `range`.
@@ -236,7 +289,7 @@ editor.setHighlights(revision, [
   about a second for 800,000 of them; on a large document, send the lines in
   view first and the rest in ranged calls.
 
-Malformed highlights (an unknown token, overlaps, one outside `range` or past
+Malformed highlights (an unknown token or colour, no style at all, overlaps, one outside `range` or past
 the end of the text) throw.
 
 ## Current boundaries

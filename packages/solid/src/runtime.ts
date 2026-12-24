@@ -27,6 +27,7 @@ import {
   createWebviewController,
   type InternalWebviewController,
 } from "./webview.js"
+import { createMarkdownMethods } from "./markdown.js"
 import { createTextareaController } from "./textarea.js"
 import { createDataGridMethods } from "./data-grid.js"
 import { createScrollMethods } from "./scroll.js"
@@ -200,7 +201,7 @@ function link(parent: SoloSolidNode, node: SoloSolidNode, anchor: SoloSolidNode 
   else parent.lastChild = node
 }
 
-// The ScrollController methods that `div` and `virtual-list` nodes inherit:
+// The ScrollController methods that nodes which can scroll inherit:
 // Solid passes the raw host node to `ref`, so their refs are controllers.
 const scrollMethods = createScrollMethods(getSoloRenderer, flushMutations)
 // `data-grid` nodes inherit the DataGridController methods, and through
@@ -210,8 +211,13 @@ const dataGridMethods = Object.setPrototypeOf(
   scrollMethods,
 ) as object
 
+const markdownMethods = createMarkdownMethods(getSoloRenderer, flushMutations)
+
 function prototypeFor(type: string): object {
-  if (type === "div" || type === "virtual-list") return scrollMethods
+  if (type === "div" || type === "virtual-list" || type === "textarea" || type === "input") {
+    return scrollMethods
+  }
+  if (type === "markdown") return markdownMethods
   if (type === "data-grid") return dataGridMethods
   return Object.prototype
 }

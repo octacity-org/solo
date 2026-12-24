@@ -31,6 +31,7 @@ mod prompt;
 mod renderer;
 mod retained_tree;
 mod screens;
+mod spelling;
 mod style;
 mod system_appearance;
 mod syntax;

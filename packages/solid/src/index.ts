@@ -99,12 +99,14 @@ export type { EventPayload } from "@solo/native"
 export type {
   ApplyEditsResult,
   HighlightToken,
+  Misspelling,
   SetHighlightsResult,
   TextareaController,
   TextEdit,
   TextHighlight,
   TextSelection,
 } from "./textarea.js"
+export type { MarkdownController, MarkdownHeading, MarkdownTaskToggle } from "./markdown.js"
 export type { ScrollController, ScrollOffset } from "./scroll.js"
 export type {
   WebviewController,

@@ -4,6 +4,7 @@
 
 import type { NativeRenderer, SyntaxTheme } from "./core/index.js"
 import { requireCapability } from "./capability.js"
+import type { ScrollController } from "./scroll.js"
 
 /** A replacement of `start..end` with `text`. */
 export interface TextEdit {
@@ -25,11 +26,28 @@ export type ApplyEditsResult =
 /** A key of the `theme` prop's `syntax` palette, such as `"keyword"`. */
 export type HighlightToken = keyof SyntaxTheme
 
-/** `start..end` painted in the colour the theme gives `token`. */
+/** How `start..end` is painted. At least one style must be set. */
 export interface TextHighlight {
   start: number
   end: number
-  token: HighlightToken
+  /** Paint the text in the colour the theme gives this token. */
+  token?: HighlightToken
+  /** Text colour, as CSS hex or `rgb()`/`rgba()`. Wins over `token`. */
+  color?: string
+  background?: string
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  strikethrough?: boolean
+  /** In pixels. The line is as tall as its largest text needs. */
+  fontSize?: number
+}
+
+/** A misspelled word, at `start..end`. */
+export interface Misspelling {
+  start: number
+  end: number
+  suggestions: string[]
 }
 
 export type SetHighlightsResult =
@@ -41,7 +59,7 @@ export type SetHighlightsResult =
  * editor synchronously, after flushing pending prop changes, so a `value`
  * set just before a call is applied first.
  */
-export interface TextareaController {
+export interface TextareaController extends Pick<ScrollController, "scrollOffset" | "scrollTo"> {
   readonly id: number
   /** The text's revision. Every edit, from any source, increments it. */
   revision(): number
@@ -79,12 +97,22 @@ export interface TextareaController {
    * as if they had been set then; if the editor no longer remembers
    * `revision`, the call is rejected with `expired`. Edits move highlights
    * too: text typed inside one joins it, text typed at its edges does not.
+   *
+   * Each `layer` holds its own highlights, so search matches can be set
+   * apart from syntax colours, and may overlap those of other layers. Where
+   * two layers set the same style, the one first used later wins; the
+   * default layer, `""`, is always the lowest.
    */
   setHighlights(
     revision: number,
     highlights: TextHighlight[],
-    options?: { range?: { start: number; end: number } },
+    options?: { range?: { start: number; end: number }; layer?: string },
   ): SetHighlightsResult
+  /**
+   * The misspelled word at `offset` and what to replace it with, or `null`
+   * when the word there is not marked. Needs the `spellCheck` prop.
+   */
+  getSpelling(offset: number): Misspelling | null
 }
 
 function assertOffset(value: unknown, path: string): asserts value is number {
@@ -126,22 +154,22 @@ function checkHighlights(highlights: TextHighlight[]): TextHighlight[] {
   if (!Array.isArray(highlights)) throw new TypeError("highlights must be an array")
   return highlights.map((highlight, index) => {
     const { start, end } = checkRange(highlight, `highlights[${index}]`)
-    if (typeof highlight.token !== "string") {
-      throw new TypeError(`highlights[${index}].token must be a string`)
-    }
-    return { start, end, token: highlight.token }
+    // The native editor checks the styles.
+    const { token, color, background, bold, italic, underline, strikethrough, fontSize } = highlight
+    return { start, end, token, color, background, bold, italic, underline, strikethrough, fontSize }
   })
 }
 
 /**
- * The controller for the text editor element `id`. `flush` commits pending
+ * The controller for the text editor element `id`, besides the scroll
+ * methods, which its node inherits as every scrollable one does. `flush` commits pending
  * mutations, so the native element has the latest props when a method runs.
  */
 export function createTextareaController(
   id: number,
   renderer: NativeRenderer,
   flush: () => void,
-): TextareaController {
+): Omit<TextareaController, "scrollOffset" | "scrollTo"> {
   const call = (method: string, args: unknown = null): unknown => {
     const callElement = requireCapability(renderer, "callElement", "support text editor methods")
     flush()
@@ -174,7 +202,12 @@ export function createTextareaController(
         revision,
         highlights: checkHighlights(highlights),
         range: options?.range && checkRange(options.range, "options.range"),
+        layer: options?.layer,
       }) as SetHighlightsResult
+    },
+    getSpelling(offset) {
+      assertOffset(offset, "offset")
+      return call("getSpelling", { offset }) as Misspelling | null
     },
   }
 }

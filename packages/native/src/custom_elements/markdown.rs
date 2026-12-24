@@ -8,14 +8,17 @@
 //! selection registry in document order, so a drag can start in a heading and
 //! end inside a fenced code block, and Cmd+C copies the whole span.
 
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::SharedString;
 
-use super::{CustomElement, CustomElementFactory, CustomRenderContext};
-use crate::markdown::parser::{parse, BlockTree};
-use crate::markdown::render::{render_tree, MdCache, MdContext};
+use super::{CustomCallContext, CustomElement, CustomElementFactory, CustomRenderContext};
+use crate::markdown::document::{MdBody, MdDocument};
+use crate::markdown::parser::Task;
+use crate::markdown::render::MdContext;
 use crate::renderer::emit_event_full;
 use crate::theme::Theme;
 
@@ -33,50 +36,27 @@ impl CustomElementFactory for MarkdownFactory {
 
 #[derive(Default)]
 pub struct MarkdownElement {
-    source: String,
+    source: Rc<str>,
     theme: Theme,
-    /// Parsed tree for the current source. `Rc` so a frame clones a pointer
-    /// rather than every block, string and inline run in the document.
-    tree: Option<Rc<BlockTree>>,
-    parsed_len: Option<usize>,
-    parsed_hash: Option<u64>,
-    /// Flattened text, code lines and table layout for this source and theme.
-    cache: MdCache,
-}
-
-impl MarkdownElement {
-    fn tree(&mut self) -> Rc<BlockTree> {
-        let hash = hash64(&self.source);
-        let stale = self.parsed_hash != Some(hash) || self.parsed_len != Some(self.source.len());
-        if stale || self.tree.is_none() {
-            self.tree = Some(Rc::new(parse(&self.source)));
-            self.cache.clear();
-            self.parsed_hash = Some(hash);
-            self.parsed_len = Some(self.source.len());
-        }
-        self.tree.clone().expect("just parsed")
-    }
-}
-
-fn hash64(source: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    source.hash(&mut hasher);
-    hasher.finish()
+    theme_prop: serde_json::Value,
+    /// Set to draw images from files; relative paths start here.
+    base_dir: Option<PathBuf>,
+    /// Shared with the frame's element, which measures it, and with link
+    /// clicks, which scroll it.
+    document: Rc<RefCell<MdDocument>>,
 }
 
 impl CustomElement for MarkdownElement {
     fn render(
         &mut self,
         ctx: CustomRenderContext,
-        window: &mut gpui::Window,
-        _cx: &mut gpui::Context<crate::renderer::SoloView>,
+        _window: &mut gpui::Window,
+        cx: &mut gpui::Context<crate::renderer::SoloView>,
     ) -> gpui::AnyElement {
         use gpui::prelude::*;
 
         let theme = self.theme.clone();
-        let tree = self.tree();
-        if tree.is_empty() {
+        if self.document.borrow().tree().is_empty() {
             let mut empty = gpui::div();
             if let Some(style) = ctx.style {
                 empty = crate::renderer::apply_styles(empty, style);
@@ -87,30 +67,51 @@ impl CustomElement for MarkdownElement {
         // Link clicks are hit-tested per byte range inside the painted text, so
         // clicking prose emits nothing and clicking the second link emits the
         // second URL.
-        let on_link: Option<Arc<dyn Fn(&str)>> = if ctx.events.contains("linkClick") {
-            let callback = ctx.event_callback.clone();
-            let element_id = ctx.id;
-            Some(Arc::new(move |url: &str| {
+        let emits_link = ctx.events.contains("linkClick");
+        let callback = ctx.event_callback.clone();
+        let element_id = ctx.id;
+        let document = self.document.clone();
+        let on_link: Arc<dyn Fn(&str)> = Arc::new(move |url: &str| {
+            if let Some(anchor) = url.strip_prefix('#') {
+                let anchor = super::img::percent_decode(anchor);
+                let anchor = String::from_utf8_lossy(&anchor).to_lowercase();
+                document.borrow_mut().scroll_to(&anchor);
+            }
+            if emits_link {
                 let url = url.to_string();
                 emit_event_full(&callback, element_id, "linkClick", |p| {
                     p.value = Some(url);
                 });
-            }))
-        } else {
-            None
-        };
+            }
+        });
+        let on_task = ctx.events.contains("taskToggle").then(|| {
+            let callback = ctx.event_callback.clone();
+            let source = self.source.clone();
+            Rc::new(move |task: Task| {
+                let position = source[..task.marker].encode_utf16().count();
+                emit_event_full(&callback, element_id, "taskToggle", |p| {
+                    p.data = Some(serde_json::json!({
+                        "position": position,
+                        "checked": !task.checked,
+                    }));
+                });
+            }) as Rc<dyn Fn(Task)>
+        });
 
-        let mut md = MdContext::new(
-            ctx.id,
-            ctx.selection.clone(),
-            ctx.selectable,
-            ctx.selection_wash,
-            theme.clone(),
-            on_link,
-            std::mem::take(&mut self.cache),
-        );
-        let body = render_tree(&tree, &mut md, window);
-        self.cache = md.into_cache();
+        let body = MdBody {
+            document: self.document.clone(),
+            ctx: MdContext::new(
+                ctx.id,
+                ctx.selection.clone(),
+                ctx.selectable,
+                ctx.selection_wash,
+                theme.clone(),
+                on_link,
+                on_task,
+                self.base_dir.clone(),
+            ),
+            view: cx.entity().downgrade(),
+        };
 
         let mut container = gpui::div()
             .id(SharedString::from(format!("__solo_markdown_{}", ctx.id)))
@@ -133,32 +134,78 @@ impl CustomElement for MarkdownElement {
 
     fn set_prop(&mut self, key: &str, value: serde_json::Value) {
         match key {
-            "source" => self.source = value.as_str().unwrap_or("").to_string(),
+            "source" => {
+                let source = value.as_str().unwrap_or("");
+                if *source != *self.source {
+                    self.source = source.into();
+                    self.document.borrow_mut().set_source(source, self.base_dir.as_deref());
+                }
+            }
             "theme" => {
-                self.theme = Theme::from_prop(Some(&value));
-                self.cache.clear();
+                if value != self.theme_prop {
+                    self.theme = Theme::from_prop(Some(&value));
+                    self.theme_prop = value;
+                    self.document.borrow_mut().theme_changed();
+                }
+            }
+            "baseDir" => {
+                let base_dir = value.as_str().map(PathBuf::from);
+                if base_dir != self.base_dir {
+                    self.base_dir = base_dir;
+                    self.document.borrow_mut().set_base_dir(self.base_dir.as_deref());
+                }
             }
             _ => {}
         }
     }
 
     fn supported_props(&self) -> &[&str] {
-        &["source", "theme"]
+        &["source", "theme", "baseDir"]
     }
 
     fn get_prop(&self, key: &str) -> Option<serde_json::Value> {
         match key {
-            "source" => Some(serde_json::Value::String(self.source.clone())),
+            "source" => Some(serde_json::Value::from(&*self.source)),
             _ => None,
         }
     }
 
     fn supported_events(&self) -> &[&str] {
-        &["linkClick", "click", "mouseEnter", "mouseLeave"]
+        &["linkClick", "taskToggle", "click", "mouseEnter", "mouseLeave"]
     }
 
     fn destroy(&mut self) {
-        self.tree = None;
-        self.cache.clear();
+        *self.document.borrow_mut() = MdDocument::default();
+    }
+
+    fn call(
+        &mut self,
+        _ctx: CustomCallContext,
+        method: &str,
+        args: serde_json::Value,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<crate::renderer::SoloView>,
+    ) -> Result<serde_json::Value, String> {
+        let mut document = self.document.borrow_mut();
+        match method {
+            "headings" => {
+                let gap = self.theme.metrics.md_block_gap;
+                let headings = document.tree().headings.iter().map(|heading| {
+                    let y = document.top_of(heading.position, gap).map(f32::from);
+                    serde_json::json!({
+                        "id": heading.id,
+                        "level": heading.level,
+                        "text": heading.text,
+                        "y": y,
+                    })
+                });
+                Ok(headings.collect())
+            }
+            "scrollToHeading" => {
+                let id = args["id"].as_str().ok_or("scrollToHeading: id must be a string")?;
+                Ok(document.scroll_to(id).into())
+            }
+            _ => Err(format!("<markdown> has no method {method:?}")),
+        }
     }
 }

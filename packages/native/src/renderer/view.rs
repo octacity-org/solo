@@ -626,6 +626,29 @@ impl SoloView {
         self.settle_pending_scroll(id, applied, PendingScroll::Item(index));
     }
 
+    /// Scroll the nearest ancestor of `id` that scrolls vertically so that
+    /// `y`, in window coordinates of the last frame, is at its top.
+    pub(crate) fn scroll_ancestor_to(&mut self, id: u64, y: gpui::Pixels) {
+        let ancestor = {
+            let tree = self.tree.lock().unwrap();
+            let parent = |id: u64| tree.elements.get(&id).and_then(|element| element.parent);
+            std::iter::successors(parent(id), |id| parent(*id)).find_map(|id| {
+                if let Some(list) = self.virtual_lists.get(&id) {
+                    return Some((id, list.state.viewport_bounds().top()));
+                }
+                let handle = self.scroll_handles.get(&id)?;
+                let style = tree.elements.get(&id)?.style.as_ref()?;
+                scroll_axes(style).1.then(|| (id, handle.bounds().top()))
+            })
+        };
+        let Some((id, top)) = ancestor else {
+            return;
+        };
+        let [x, offset] = self.scroll_offset(id).unwrap_or_default();
+        let target = (offset as f32 - f32::from(y - top)).min(0.0);
+        self.scroll_to(id, x as f32, target);
+    }
+
     /// Run `f` on custom element `id`, creating it with its committed props
     /// if it has not rendered yet. False when `id` is not a custom element.
     fn with_custom_element(
