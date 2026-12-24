@@ -98,8 +98,28 @@ Then put your platform's binding from the same release beside the loader, as
 is the lean one for shipping, and `solo-native-automation.*.node` adds the
 automation server that `solidUniversal({ automation: true })` and
 `@solo/solid/automation` tests drive; rename it to `solo-native.*.node` when
-you copy it. On macOS, an app with context menus also needs
+you copy it. From 0.7.0, macOS and Linux also have
+`solo-native-testing.*.node`, with the test renderer that
+`@solo/solid/testing` needs. Use it the same way, for tests only: it is larger
+and must not ship in an app. On macOS, an app with context menus also needs
 `solo-context-menu.darwin-<arch>` from the release in the same directory.
+
+Tests of an installed Solo also need Vitest to process Solo and Solid itself.
+Otherwise Solid's server build loads, and signals never update the window:
+
+```ts
+// vitest.config.ts
+import { solidUniversal } from "@solo/solid/vite"
+
+export default {
+  plugins: [solidUniversal()],
+  test: {
+    server: {
+      deps: { inline: [/@solo\/solid/, "solid-js", "@solidjs/signals", "@solidjs/universal"] },
+    },
+  },
+}
+```
 
 ## Requirements
 

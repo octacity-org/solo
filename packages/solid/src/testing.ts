@@ -7,6 +7,7 @@
 /// skip themselves; headless coverage then comes from MockNativeRenderer-
 /// based tests instead.
 
+import { createRequire } from "node:module"
 import type { EventPayload } from "@solo/native"
 import { flush as flushSolid } from "solid-js"
 import { clearEventHandlers, handleSoloEvent } from "./core/index.js"
@@ -109,8 +110,8 @@ interface NativeTestRendererConstructor {
 
 let NativeTestRenderer: NativeTestRendererConstructor | null = null
 try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const native = require("@solo/native") as {
+  // An installed copy runs as an ES module, which has no `require` in Node.
+  const native = createRequire(import.meta.url)("@solo/native") as {
     TestSoloRenderer?: NativeTestRendererConstructor
   }
   if (native.TestSoloRenderer) {

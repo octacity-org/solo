@@ -3,8 +3,9 @@
 Pull requests and pushes to main run the CI workflow (build.yml), which runs
 Check and then Build. A pushed v* tag runs the Release workflow (ship.yml):
 Check, Build, then a GitHub release carrying, for every target, the lean
-native binding and an automation-enabled one, the macOS menu helpers, and
-tarballs of @solo/solid and @solo/native's loader.
+native binding and an automation-enabled one, the test-renderer binding for
+macOS and Linux, the macOS menu helpers, and tarballs of @solo/solid and
+@solo/native's loader.
 
 Run `omniship generate` after editing this file and commit the regenerated
 files with it.
@@ -318,8 +319,9 @@ def build(stage):
     )
     def bindings(ctx):
         """Build one target's lean (no default features) binding, its
-        automation-enabled binding, and the menu helper on macOS. These files
-        are the release assets."""
+        automation-enabled binding, the test-renderer binding where there is
+        a test renderer, and the menu helper on macOS. These files are the
+        release assets."""
         target = ctx.env.get("SOLO_TARGET")
         if target not in TARGETS:
             ctx.fail(f"SOLO_TARGET must name a release target, got {target!r}")
@@ -329,28 +331,38 @@ def build(stage):
             run(ctx, "xcodebuild", "-downloadComponent", "MetalToolchain")
         run(ctx, "bun", "install")
         binding = f"solo-native.{suffix}.node"
+        built = [binding]
+        linux = platform in (Platform.LINUX_X86_64, Platform.LINUX_ARM64)
+        # Every build writes `binding`, so the lean one is built last and the
+        # others are renamed. @solo/solid/testing needs the test renderer,
+        # which Windows does not have.
+        if darwin or linux:
+            testing = f"solo-native-testing.{suffix}.node"
+            run(ctx, "bun", "run", "build", "--target", target, cwd=NATIVE)
+            shutil.move(ctx.workspace / NATIVE / binding, ctx.workspace / NATIVE / testing)
+            built.append(testing)
         # Apps tested through automation (solidUniversal({ automation: true }))
-        # need the automation feature. Both builds write `binding`, so the
-        # automation one is built first and renamed.
+        # need the automation feature.
         automation = f"solo-native-automation.{suffix}.node"
         run(ctx, "bun", "run", "build:release:full", "--target", target, cwd=NATIVE)
         shutil.move(ctx.workspace / NATIVE / binding, ctx.workspace / NATIVE / automation)
+        built.append(automation)
         run(ctx, "bun", "run", "build:release", "--target", target, cwd=NATIVE)
-        if platform in (Platform.LINUX_X86_64, Platform.LINUX_ARM64):
-            check_glibc(ctx, f"{NATIVE}/{binding}")
-            check_glibc(ctx, f"{NATIVE}/{automation}")
+        if linux:
+            for file in built:
+                check_glibc(ctx, f"{NATIVE}/{file}")
         # A binding that builds can still fail to load (a missing DLL export
         # once broke every Windows build). Cross-compiled targets cannot load
         # on the runner's architecture.
         machine = platform_module.machine().lower()
         host = "aarch64" if machine in ("arm64", "aarch64") else "x86_64"
         if target.split("-")[0] == host:
-            load_binding(ctx, binding)
-            load_binding(ctx, automation)
+            for file in built:
+                load_binding(ctx, file)
         else:
             ctx.log.output(f"Skipping the load check: {target} does not run on {host}")
-        ctx.artifacts.add(f"{NATIVE}/{binding}", platform=platform)
-        ctx.artifacts.add(f"{NATIVE}/{automation}", platform=platform)
+        for file in built:
+            ctx.artifacts.add(f"{NATIVE}/{file}", platform=platform)
         if darwin:
             helper = f"solo-context-menu.{suffix}"
             ctx.artifacts.add(f"{NATIVE}/{helper}", platform=platform)

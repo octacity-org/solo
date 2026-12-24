@@ -51,6 +51,15 @@ describe("Solid public package boundary", () => {
     })
   })
 
+  it("never calls a bare require, which installed ES modules lack in Node", () => {
+    // Vitest supplies one for sources, so the other tests would not notice.
+    const src = new URL("../", import.meta.url)
+    const files = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.tsx?$/.test(file) && !file.startsWith("__tests__"))
+    const offenders = files.filter((file) => /(?<![\w.])require\(["']/.test(readFileSync(new URL(file, src), "utf8")))
+    expect(offenders).toEqual([])
+  })
+
   it("keeps the native package behind @solo/solid", () => {
     const solid = readPackage("../../package.json")
     const tasks = readPackage("../../../../examples/tasks/package.json")

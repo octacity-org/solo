@@ -336,7 +336,8 @@ together; CI fails (`omniship generate --check`) when they are stale.
   macOS test suites, the `examples/tasks` automation suite on Windows, the
   `Cargo.lock` check), then Build: for all six targets, the lean
   `build:release` binding and the automation-enabled `build:release:full`
-  one (`solo-native-automation.<target>.node`), the macOS
+  one (`solo-native-automation.<target>.node`), for macOS and Linux the
+  `test-support` one (`solo-native-testing.<target>.node`), the macOS
   `solo-context-menu` helpers, and `bun pm pack` tarballs of `@solo/solid`
   and `@solo/native` (the loader, no binaries).
 - `ship.yml` runs on a pushed `v*` tag and publishes those Build files as a
