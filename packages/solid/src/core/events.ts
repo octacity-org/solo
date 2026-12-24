@@ -10,6 +10,7 @@ export const EVENT_PROPS = [
   ["onShowMore", "showMore"],
   ["onLineClick", "lineClick"],
   ["onLinkClick", "linkClick"],
+  ["onTaskToggle", "taskToggle"],
   ["onRangeChange", "rangeChange"],
   ["onChange", "change"],
   ["onSelectionChange", "selectionChange"],

@@ -418,8 +418,15 @@ changes, and take edits, selections and highlights from code through their
 `ref`, so an app can highlight with any tokenizer or parser it chooses.
 `captureKeys` hands keys such as Up, Down, Enter and Tab to the app, for a
 completion list driven from the keyboard. `masked` hides the text of a
-password `<input>`. See
+password `<input>`. For documents, a `<textarea>` can insert lines on Enter and
+indent on Tab, set its scroll position, style text with bold, larger sizes and
+backgrounds, and underline misspelled words. See
 [text-editor.md](docs/text-editor.md).
+
+**Markdown.** `<markdown>` draws GFM, images from files, checkboxes the app can
+act on, footnotes and common HTML tags, lists its headings and scrolls to them,
+and builds only the visible part of a long document. See
+[markdown.md](docs/markdown.md).
 
 **Desktop integration.** Everything below works on macOS. Linux and Windows
 coverage is listed under [Platform status](#platform-status).

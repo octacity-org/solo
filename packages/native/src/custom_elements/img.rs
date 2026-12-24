@@ -194,7 +194,7 @@ fn svg_bytes(src: &str) -> Option<Vec<u8>> {
     std::fs::read(src).ok()
 }
 
-fn percent_decode(input: &str) -> Vec<u8> {
+pub(crate) fn percent_decode(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;

@@ -13,6 +13,7 @@ import type {
   WebviewController,
   WebviewNavigationRequestEvent,
 } from "./webview.js"
+import type { MarkdownController } from "./markdown.js"
 import type { TextareaController } from "./textarea.js"
 import type { ScrollController } from "./scroll.js"
 import type { DataGridController } from "./data-grid.js"
@@ -90,7 +91,7 @@ export interface SoloIntrinsicProps {
   trapFocus?: boolean
   onScroll?: (event: EventPayload) => void
   /**
-   * A scroll container, `<virtual-list>` or `<data-grid>`: where it is scrolled to changed,
+   * A scroll container, `<virtual-list>`, `<data-grid>` or `<textarea>`: where it is scrolled to changed,
    * or how far it can scroll. `scrollX`/`scrollY` are the painted offset and
    * `maxScrollX`/`maxScrollY` the extent, in pixels; an axis that does not
    * scroll has an extent of 0. At most one per frame, whatever moved it.
@@ -189,6 +190,46 @@ export interface TextEditorProps extends SoloIntrinsicProps {
    * entry matches its exact modifiers, so `"enter"` leaves `shift-enter`.
    */
   captureKeys?: string[]
+  /**
+   * Underline misspelled words. Off by default, and ignored while `masked`.
+   * macOS uses the system's checker and Linux uses Enchant if it is
+   * installed. Windows marks nothing.
+   */
+  spellCheck?: boolean
+}
+
+/// `<textarea>`: a multi-line editor.
+export interface TextareaProps extends TextEditorProps {
+  /**
+   * Whether Enter submits, which is the default. With `false`, Enter adds a
+   * line as Shift+Enter does, and `onSubmit` does not fire.
+   */
+  submitOnEnter?: boolean
+  /**
+   * What Tab inserts, such as `"  "` or `"\t"`. With several lines selected
+   * Tab indents them all; Shift+Tab removes one indent from each line.
+   * Without it, Tab moves focus.
+   */
+  indent?: string
+}
+
+/// `<markdown>`: a rendered Markdown document.
+export interface MarkdownProps extends SoloIntrinsicProps {
+  source?: string
+  /**
+   * The folder of the document. Images from files are drawn once it is set,
+   * with relative paths starting here. Without it, and for images on the
+   * web, the alternative text is drawn as a link.
+   */
+  baseDir?: string
+  /**
+   * The checkbox of a task was clicked; `event.data` is a
+   * `MarkdownTaskToggle`. Changing `source` is up to the app. Without this
+   * handler checkboxes do not react.
+   */
+  onTaskToggle?: (event: EventPayload) => void
+  /** Reads the headings and scrolls to one. */
+  ref?: (controller: MarkdownController) => void
 }
 
 /// `<input>`: a single-line editor.
@@ -298,11 +339,11 @@ export namespace JSX {
     svg: SoloIntrinsicProps
     canvas: CanvasProps
     input: InputProps
-    textarea: TextEditorProps
+    textarea: TextareaProps
     anchored: SoloIntrinsicProps
     code: SoloIntrinsicProps
     diff: SoloIntrinsicProps
-    markdown: SoloIntrinsicProps
+    markdown: MarkdownProps
     "virtual-list": ScrollableProps
     webview: WebviewProps
     "data-grid": DataGridElementProps

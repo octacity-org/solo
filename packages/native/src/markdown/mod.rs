@@ -5,5 +5,7 @@
 //! Two halves on purpose. `parser` is pure and unit tested without a window;
 //! `render` turns the tree into elements and knows about theme and selection.
 
+pub mod document;
+pub mod html;
 pub mod parser;
 pub mod render;

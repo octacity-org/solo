@@ -288,7 +288,7 @@ fn register_link_listener(
         on_link.clone(),
         selection.clone(),
     );
-    window.on_mouse_event(move |e: &MouseUpEvent, phase, _window, _cx| {
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _cx| {
         if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
             return;
         }
@@ -309,6 +309,8 @@ fn register_link_listener(
         };
         if let Some((_, payload)) = links.iter().find(|(range, _)| range.contains(&ix)) {
             on_link(payload);
+            // A link into the document scrolls it in the next frame.
+            window.refresh();
         }
     });
 }

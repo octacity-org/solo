@@ -55,6 +55,75 @@ describeNative("native text editors", () => {
     expect(testRoot.getAllText()).toEqual(["Value: hihi"])
   })
 
+  it("adds a line on Enter and indents with Tab when asked to", () => {
+    let editor!: TextareaController
+    const submits: EventPayload[] = []
+    testRoot.render(() => (
+      <textarea
+        ref={(controller) => (editor = controller)}
+        submitOnEnter={false}
+        indent="  "
+        onSubmit={(event) => submits.push(event)}
+        style={{ width: 300 }}
+      />
+    ))
+    testRoot.renderer.nativeSimulateKeystrokes(editor.id, "a enter tab b shift-enter c")
+    expect(editor.getText()).toBe("a\n  b\nc")
+    testRoot.renderer.nativeSimulateKeystrokes(editor.id, "cmd-a tab")
+    expect(editor.getText()).toBe("  a\n    b\n  c")
+    testRoot.renderer.nativeSimulateKeystrokes(editor.id, "shift-tab shift-tab")
+    expect(editor.getText()).toBe("a\nb\nc")
+    expect(submits).toEqual([])
+  })
+
+  it("scrolls a textarea from code and reports it", () => {
+    let editor!: TextareaController
+    const events: EventPayload[] = []
+    testRoot.render(() => (
+      <textarea
+        ref={(controller) => {
+          editor = controller
+          queueMicrotask(() => controller.scrollTo({ y: 200 }))
+        }}
+        value={Array.from({ length: 100 }, (_, i) => `line ${i}`).join("\n")}
+        minRows={5}
+        maxRows={5}
+        onScrollChange={(event) => events.push(event)}
+        style={{ width: 300 }}
+      />
+    ))
+    return Promise.resolve().then(() => {
+      expect(testRoot.getPaintedText().join("\n")).not.toContain("line 99")
+      expect(editor.scrollOffset()).toEqual({ x: 0, y: 200 })
+      expect(events.at(-1)!.scrollY).toBe(200)
+      editor.scrollTo({ y: 1e9 })
+      expect(testRoot.getPaintedText().join("\n")).toContain("line 99")
+      expect(editor.scrollOffset().y).toBe(events.at(-1)!.maxScrollY)
+    })
+  })
+
+  it("takes styled highlights in layers", () => {
+    let editor!: TextareaController
+    testRoot.render(() => (
+      <textarea ref={(c) => (editor = c)} value="# Title and text" style={{ width: 300 }} />
+    ))
+    const height = () => {
+      testRoot.renderer.flush()
+      return testRoot.renderer.getElementBounds(editor.id)![3]!
+    }
+    const before = height()
+    editor.setHighlights(0, [{ start: 0, end: 7, bold: true, fontSize: 32 }])
+    const tall = height()
+    expect(tall).toBeGreaterThan(before)
+    const search = { start: 2, end: 11, background: "#ffff00" }
+    editor.setHighlights(0, [search], { layer: "search" })
+    editor.setHighlights(0, [], { layer: "search" })
+    expect(height()).toBe(tall)
+    expect(() => editor.setHighlights(0, [{ start: 0, end: 1 }])).toThrow()
+    expect(() => editor.setHighlights(0, [{ start: 0, end: 1, color: "nope" }])).toThrow()
+    expect(editor.getSpelling(3)).toBeNull()
+  })
+
   it("supports multiline textarea editing and submission", () => {
     function Textarea() {
       let editor!: TextareaController
