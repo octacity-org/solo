@@ -2,8 +2,8 @@
 //!
 //! Caret blinking is ported from Comet's `crates/ui/src/composer.rs` (MIT).
 
-use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -12,13 +12,14 @@ use gpui::{
     actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem, Context,
     CursorStyle, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, GlobalElementId,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ScrollEvent, SharedString, Style, Task, TextRun, TextStyle, UTF16Selection,
+    Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle, Style, Task, TextRun, TextStyle, UTF16Selection,
     UnderlineStyle, Window, WrappedLine,
 };
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
-use super::text_editor::highlights::{rebase_highlight, Highlights};
-use super::text_editor::revision::{Bias, RebaseError, RevisionLog};
+use super::data_grid::{offset_for_thumb, thumb, Thumb};
+use super::text_editor::highlights::{rebase_highlight, HighlightSpan, Highlights, SpanStyle};
+use super::text_editor::revision::{rebase_offset, Bias, RebaseError, RevisionLog};
 use super::text_editor::rows::Counts;
 use super::text_editor::segments::{segment_ends, LONG_LINE};
 use super::text_editor::storage::{Edit, TextStorage};
@@ -27,8 +28,7 @@ use super::text_editor::Selection;
 use super::{CustomCallContext, CustomElement, CustomElementFactory, CustomRenderContext};
 use crate::element_tree::{TextCaretPayload, TextEditPayload, TextSelectionPayload};
 use crate::renderer::{emit_event_full, EventCallback};
-use crate::syntax::{HighlightKind, HighlightSpan};
-use crate::text::runs::runs_for_spans;
+use crate::syntax::HighlightKind;
 use crate::theme::{SyntaxPalette, Theme};
 
 actions!(
@@ -68,12 +68,31 @@ actions!(
         Redo,
         Newline,
         Submit,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
     ]
 );
 
 const INPUT_KEY_CONTEXT: &str = "SoloInput";
 const TEXTAREA_KEY_CONTEXT: &str = "SoloTextarea";
 const CARET_BLINK_MS: u64 = 500;
+/// `TextEditorState::rows` counts quarters of a line, so a line in a larger
+/// font can take part of another line's height more.
+const ROW_UNITS: usize = 4;
+/// The underline under a misspelled word.
+const MISSPELLED: u32 = 0xef4444ff;
+/// How long typing and scrolling pause before spelling is checked.
+const SPELLING_PAUSE: Duration = Duration::from_millis(300);
+/// Texts whose spelling is remembered.
+const SPELLING_CACHE: usize = 2_000;
+/// The most segments shaped above a scroll position set before the first
+/// paint, so that it lands where it was read.
+const MEASURED_AHEAD: usize = 10_000;
+/// The scrollbar, drawn as the data grid's.
+const SCROLLBAR_WIDTH: f32 = 8.0;
+const SCROLLBAR_INSET: f32 = 2.0;
 
 fn caret_visible(ms_since_activity: u64) -> bool {
     (ms_since_activity / CARET_BLINK_MS) % 2 == 0
@@ -92,59 +111,90 @@ fn utf16_offset_to_utf8(text: &str, offset: usize) -> usize {
     utf8_offset
 }
 
-/// The runs for an editor's `text`, coloured by the byte ranges in
-/// `highlight`, with the IME composition in `marked` underlined on top.
+/// The runs for an editor's `text`, styled by the spans in `layers`, each
+/// sorted and without overlaps and later ones on top, with the IME
+/// composition in `marked` underlined.
 fn editor_runs(
     text: &str,
-    highlight: &[HighlightSpan],
+    layers: &[Vec<HighlightSpan>],
     palette: &SyntaxPalette,
     font: &gpui::Font,
     color: gpui::Hsla,
     marked: Option<&Range<usize>>,
 ) -> Vec<TextRun> {
-    let plain = |len: usize| TextRun {
-        len,
-        font: font.clone(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let runs = if highlight.is_empty() {
-        vec![plain(text.len())]
-    } else {
-        let spans: Vec<_> = highlight
-            .iter()
-            .map(|span| (span.range.clone(), palette.color(span.kind)))
-            .collect();
-        runs_for_spans(text, &spans, font, color)
-    };
-    let Some(marked) = marked else {
-        return runs;
-    };
-    let mut split = Vec::with_capacity(runs.len() + 2);
-    let mut start = 0;
-    for run in runs {
-        let end = start + run.len;
-        let from = marked.start.clamp(start, end);
-        let to = marked.end.clamp(from, end);
-        for (piece_start, piece_end, underlined) in [(start, from, false), (from, to, true), (to, end, false)] {
-            if piece_end > piece_start {
-                let mut piece = run.clone();
-                piece.len = piece_end - piece_start;
-                if underlined {
-                    piece.underline = Some(UnderlineStyle {
-                        color: Some(piece.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    });
-                }
-                split.push(piece);
+    let mut cuts = vec![0, text.len()];
+    let ranges = layers.iter().flatten().map(|span| &span.range).chain(marked);
+    cuts.extend(ranges.flat_map(|range| [range.start.min(text.len()), range.end.min(text.len())]));
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut next = vec![0; layers.len()];
+    let mut runs = Vec::with_capacity(cuts.len());
+    for piece in cuts.windows(2) {
+        let (start, end) = (piece[0], piece[1]);
+        let mut style = SpanStyle::default();
+        for (layer, next) in layers.iter().zip(&mut next) {
+            while layer.get(*next).is_some_and(|span| span.range.end <= start) {
+                *next += 1;
+            }
+            if let Some(span) = layer.get(*next).filter(|span| span.range.start <= start) {
+                style = style.under(span.style);
             }
         }
-        start = end;
+        let composed = marked.is_some_and(|marked| marked.start <= start && end <= marked.end);
+        runs.push(styled_run(end - start, style, composed, palette, font, color));
     }
-    split
+    if runs.is_empty() {
+        runs.push(styled_run(0, SpanStyle::default(), false, palette, font, color));
+    }
+    runs
+}
+
+fn styled_run(
+    len: usize,
+    style: SpanStyle,
+    composed: bool,
+    palette: &SyntaxPalette,
+    font: &gpui::Font,
+    color: gpui::Hsla,
+) -> TextRun {
+    let color = style.color.or(style.token.map(|kind| palette.color(kind))).unwrap_or(color);
+    let mut font = font.clone();
+    if let Some(bold) = style.bold {
+        font.weight = if bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL };
+    }
+    if let Some(italic) = style.italic {
+        font.style = if italic { gpui::FontStyle::Italic } else { gpui::FontStyle::Normal };
+    }
+    let misspelled = style.misspelled && !composed;
+    let underlined = composed || misspelled || style.underline == Some(true);
+    TextRun {
+        len,
+        font,
+        color,
+        background_color: style.background,
+        underline: underlined.then(|| UnderlineStyle {
+            color: Some(if misspelled { gpui::rgba(MISSPELLED).into() } else { color }),
+            thickness: px(1.0),
+            wavy: misspelled,
+        }),
+        strikethrough: (style.strikethrough == Some(true)).then_some(StrikethroughStyle {
+            thickness: px(1.0),
+            color: Some(color),
+        }),
+    }
+}
+
+/// How many bytes of the start of `line` are one level of `indent`: the
+/// indent itself, a tab, or as many spaces as the indent is wide.
+fn indent_width(line: &str, indent: &str) -> usize {
+    if line.starts_with(indent) {
+        return indent.len();
+    }
+    if line.starts_with('\t') {
+        return 1;
+    }
+    let width = if indent.contains('\t') { 4 } else { indent.len() };
+    line.bytes().take(width).take_while(|&byte| byte == b' ').count()
 }
 
 /// What a masked input draws for each grapheme.
@@ -262,6 +312,10 @@ fn text_editor_bindings(context: &'static str, multiline: bool) -> Vec<KeyBindin
             KeyBinding::new("down", Down, context),
             KeyBinding::new("shift-up", SelectUp, context),
             KeyBinding::new("shift-down", SelectDown, context),
+            KeyBinding::new("pageup", PageUp, context),
+            KeyBinding::new("pagedown", PageDown, context),
+            KeyBinding::new("shift-pageup", SelectPageUp, context),
+            KeyBinding::new("shift-pagedown", SelectPageDown, context),
         ]);
     }
 
@@ -293,18 +347,40 @@ fn text_editor_bindings(context: &'static str, multiline: bool) -> Vec<KeyBindin
         KeyBinding::new(word[4], SelectWordLeft, context),
         KeyBinding::new(word[5], SelectWordRight, context),
     ]);
-    for [all, copy, cut, paste, undo, redo] in [
-        ["cmd-a", "cmd-c", "cmd-x", "cmd-v", "cmd-z", "shift-cmd-z"],
-        ["ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "ctrl-z", "shift-ctrl-z"],
-    ] {
+    let [all, copy, cut, paste, undo, redo] = if cfg!(target_os = "macos") {
+        ["cmd-a", "cmd-c", "cmd-x", "cmd-v", "cmd-z", "shift-cmd-z"]
+    } else {
+        ["ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "ctrl-z", "shift-ctrl-z"]
+    };
+    bindings.extend([
+        KeyBinding::new(all, SelectAll, context),
+        KeyBinding::new(copy, Copy, context),
+        KeyBinding::new(cut, Cut, context),
+        KeyBinding::new(paste, Paste, context),
+        KeyBinding::new(undo, Undo, context),
+        KeyBinding::new(redo, Redo, context),
+    ]);
+    if cfg!(target_os = "macos") {
+        // The Emacs-style keys every macOS text field has.
         bindings.extend([
-            KeyBinding::new(all, SelectAll, context),
-            KeyBinding::new(copy, Copy, context),
-            KeyBinding::new(cut, Cut, context),
-            KeyBinding::new(paste, Paste, context),
-            KeyBinding::new(undo, Undo, context),
-            KeyBinding::new(redo, Redo, context),
+            KeyBinding::new("ctrl-a", Home, context),
+            KeyBinding::new("ctrl-e", End, context),
+            KeyBinding::new("ctrl-b", Left, context),
+            KeyBinding::new("ctrl-f", Right, context),
+            KeyBinding::new("ctrl-h", Backspace, context),
+            KeyBinding::new("ctrl-d", Delete, context),
+            KeyBinding::new("ctrl-k", DeleteToLineEnd, context),
+            KeyBinding::new("shift-ctrl-a", SelectHome, context),
+            KeyBinding::new("shift-ctrl-e", SelectEnd, context),
+            KeyBinding::new("shift-ctrl-b", SelectLeft, context),
+            KeyBinding::new("shift-ctrl-f", SelectRight, context),
         ]);
+        if multiline {
+            bindings.extend([
+                KeyBinding::new("ctrl-p", Up, context),
+                KeyBinding::new("ctrl-n", Down, context),
+            ]);
+        }
     }
     bindings
 }
@@ -333,12 +409,25 @@ impl CustomElementFactory for TextareaFactory {
     }
 }
 
+/// Where an editor is scrolled, shared with its element: the scroll calls
+/// have no access to the editor's state.
+#[derive(Default)]
+struct EditorScroll {
+    top: Cell<f32>,
+    /// A position to scroll to in the next frame.
+    target: Cell<Option<f32>>,
+}
+
 struct TextEditorElement {
     multiline: bool,
     value: String,
     placeholder: String,
     masked: bool,
     read_only: bool,
+    /// Whether Enter submits; otherwise it starts a new line in a textarea.
+    submit_on_enter: bool,
+    /// What Tab inserts in a textarea; without it Tab moves focus.
+    indent: Option<Rc<str>>,
     min_rows: usize,
     max_rows: usize,
     /// Keys the app handles itself; see `captures`.
@@ -346,6 +435,8 @@ struct TextEditorElement {
     /// Whether `value` changed since the editor last took it. Checked per
     /// render, so it must not cost a comparison of the whole text.
     value_changed: bool,
+    spell_check: bool,
+    scroll: Rc<EditorScroll>,
     theme: Theme,
     state: Option<Entity<TextEditorState>>,
 }
@@ -358,10 +449,14 @@ impl TextEditorElement {
             placeholder: String::new(),
             masked: false,
             read_only: false,
+            submit_on_enter: true,
+            indent: None,
             min_rows: 1,
             max_rows: if multiline { 10 } else { 1 },
             capture_keys: Rc::from([]),
             value_changed: false,
+            spell_check: false,
+            scroll: Rc::default(),
             theme: Theme::dark(),
             state: None,
         }
@@ -383,6 +478,7 @@ impl TextEditorElement {
         let emits_key_down = events.contains("keyDown");
         let emits_key_up = events.contains("keyUp");
         let emits_selection_change = events.contains("selectionChange");
+        let emits_scroll_change = events.contains("scrollChange");
         let callback = callback.clone();
 
         if self.state.is_none() {
@@ -408,13 +504,23 @@ impl TextEditorElement {
             state.emits_key_down = emits_key_down;
             state.emits_key_up = emits_key_up;
             state.emits_selection_change = emits_selection_change;
+            state.emits_scroll_change = emits_scroll_change;
+            state.scroll = self.scroll.clone();
             state.placeholder = self.placeholder.clone().into();
             state.read_only = self.read_only;
+            state.submit_on_enter = self.submit_on_enter || !self.multiline;
+            state.indent = self.indent.clone().filter(|_| self.multiline);
             let masked = self.masked && !self.multiline;
             if state.masked != masked {
                 state.masked = masked;
                 // The caret keeps its place in the text, not on screen.
                 state.follow_cursor = true;
+                cx.notify();
+            }
+            let spell_check = self.spell_check && !masked;
+            if state.spell_check != spell_check {
+                state.spell_check = spell_check;
+                state.stop_spelling();
                 cx.notify();
             }
             state.min_rows = self.min_rows.max(1);
@@ -487,6 +593,11 @@ impl CustomElement for TextEditorElement {
             "placeholder" => self.placeholder = value.as_str().unwrap_or_default().to_string(),
             "masked" => self.masked = value.as_bool().unwrap_or(false),
             "readOnly" => self.read_only = value.as_bool().unwrap_or(false),
+            "spellCheck" => self.spell_check = value.as_bool().unwrap_or(false),
+            "submitOnEnter" => self.submit_on_enter = value.as_bool().unwrap_or(true),
+            "indent" => {
+                self.indent = value.as_str().filter(|indent| !indent.is_empty()).map(Rc::from)
+            }
             "minRows" => self.min_rows = value.as_u64().unwrap_or(1) as usize,
             "maxRows" => {
                 self.max_rows = value
@@ -506,6 +617,9 @@ impl CustomElement for TextEditorElement {
             "placeholder",
             "masked",
             "readOnly",
+            "submitOnEnter",
+            "spellCheck",
+            "indent",
             "minRows",
             "maxRows",
             "theme",
@@ -519,6 +633,9 @@ impl CustomElement for TextEditorElement {
             "placeholder" => Some(self.placeholder.clone().into()),
             "masked" => Some(self.masked.into()),
             "readOnly" => Some(self.read_only.into()),
+            "spellCheck" => Some(self.spell_check.into()),
+            "submitOnEnter" => Some(self.submit_on_enter.into()),
+            "indent" => self.indent.as_deref().map(Into::into),
             "minRows" => Some(self.min_rows.into()),
             "maxRows" => Some(self.max_rows.into()),
             _ => None,
@@ -529,6 +646,7 @@ impl CustomElement for TextEditorElement {
         &[
             "change",
             "selectionChange",
+            "scrollChange",
             "submit",
             "click",
             "keyDown",
@@ -540,6 +658,19 @@ impl CustomElement for TextEditorElement {
 
     fn destroy(&mut self) {
         self.state = None;
+    }
+
+    fn scroll_offset(&self) -> Option<Point<Pixels>> {
+        let top = self.scroll.target.get().unwrap_or(self.scroll.top.get());
+        // Native offsets are negative, as a ScrollHandle's.
+        self.multiline.then(|| point(px(0.0), px(0.0 - top)))
+    }
+
+    fn scroll_to(&mut self, offset: Point<Pixels>) -> bool {
+        if self.multiline {
+            self.scroll.target.set(Some((0.0 - f32::from(offset.y)).max(0.0)));
+        }
+        self.multiline
     }
 
     fn call(
@@ -613,12 +744,64 @@ struct ApplyEditsArgs {
     undoable: bool,
 }
 
-/// A highlight from JS: a theme token over `start..end`, in UTF-16 offsets.
+/// A highlight from JS over `start..end`, in UTF-16 offsets.
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HighlightArg {
     start: usize,
     end: usize,
-    token: String,
+    token: Option<String>,
+    color: Option<String>,
+    background: Option<String>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+    strikethrough: Option<bool>,
+    font_size: Option<f32>,
+}
+
+impl HighlightArg {
+    fn style(&self) -> Result<SpanStyle, String> {
+        let color = |value: &Option<String>| match value {
+            Some(value) => crate::style::parse_color_hex(value)
+                .map(|hex| Some(gpui::rgba(hex).into()))
+                .ok_or_else(|| format!("setHighlights: unknown color {value:?}")),
+            None => Ok(None),
+        };
+        let token = match &self.token {
+            Some(token) => Some(
+                HighlightKind::from_token(token)
+                    .ok_or_else(|| format!("setHighlights: unknown token {token:?}"))?,
+            ),
+            None => None,
+        };
+        if let Some(size) = self.font_size.filter(|size| !(size.is_finite() && *size > 0.0)) {
+            return Err(format!("setHighlights: fontSize {size} is not a positive number"));
+        }
+        let style = SpanStyle {
+            token,
+            color: color(&self.color)?,
+            background: color(&self.background)?,
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            strikethrough: self.strikethrough,
+            font_size: self.font_size,
+            misspelled: false,
+        };
+        if style == SpanStyle::default() {
+            return Err(format!(
+                "setHighlights: highlight {}..{} has no token or style",
+                self.start, self.end
+            ));
+        }
+        Ok(style)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SpellingArgs {
+    offset: usize,
 }
 
 #[derive(serde::Deserialize)]
@@ -632,6 +815,9 @@ struct SetHighlightsArgs {
     revision: u64,
     highlights: Vec<HighlightArg>,
     range: Option<RangeArg>,
+    /// The set of highlights to replace; each is on top of those set before.
+    #[serde(default)]
+    layer: String,
 }
 
 fn default_true() -> bool {
@@ -715,7 +901,37 @@ struct VisibleLine {
     start: usize,
     /// Its top, in content coordinates.
     top: f32,
+    row_height: Pixels,
     layout: WrappedLine,
+}
+
+/// A segment laid out.
+struct ShapedSegment {
+    layout: WrappedLine,
+    /// The height of each of its rows, in `ROW_UNITS`.
+    row_units: usize,
+}
+
+impl ShapedSegment {
+    fn units(&self) -> usize {
+        (self.layout.wrap_boundaries.len() + 1) * self.row_units
+    }
+}
+
+/// The text a spelling check covers: it is out of date when this changes.
+#[derive(Clone, PartialEq)]
+struct SpellingView {
+    revision: u64,
+    range: Range<usize>,
+    typing_at: Option<usize>,
+}
+
+/// What a mouse selection grows by: set by a single, double or triple click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectUnit {
+    Character,
+    Word,
+    Line,
 }
 
 struct TextEditorState {
@@ -726,12 +942,14 @@ struct TextEditorState {
     emits_key_down: bool,
     emits_key_up: bool,
     emits_selection_change: bool,
+    emits_scroll_change: bool,
     focus_handle: FocusHandle,
     content: TextStorage,
     /// Segments per line of `content`. A textarea lays a long line out in
     /// segments (see `segments.rs`); every other line is one.
     segments: Counts,
-    /// Screen rows per segment, measured as segments are shaped.
+    /// The height of each segment in `ROW_UNITS`, measured as segments are
+    /// shaped.
     rows: Counts,
     /// The segment ends of the last long line laid out: its line, the
     /// revision, and the ends relative to the line's start.
@@ -745,13 +963,23 @@ struct TextEditorState {
     /// hit testing go through `masked_index`.
     masked: bool,
     read_only: bool,
+    submit_on_enter: bool,
+    indent: Option<Rc<str>>,
     min_rows: usize,
     max_rows: usize,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     is_selecting: bool,
+    /// What a drag selects by, and the word or line it started on.
+    select_unit: SelectUnit,
+    select_origin: Range<usize>,
+    scroll: Rc<EditorScroll>,
     scroll_top: f32,
+    /// The scroll position and range the last `scrollChange` reported.
+    reported_scroll: Option<(f32, f32)>,
+    /// Where on the scrollbar's thumb a drag holds it.
+    thumb_grab: Option<f64>,
     scroll_left: f32,
     follow_cursor: bool,
     /// How lines are shaped at the width the editor is drawn at; `None`
@@ -770,8 +998,20 @@ struct TextEditorState {
     blink_anchor: Instant,
     blink_task: Option<Task<()>>,
     syntax_palette: SyntaxPalette,
-    /// The app's highlights (`setHighlights`). Edits move them.
-    highlight: Highlights,
+    /// The app's highlights (`setHighlights`) by layer, lowest first. Edits
+    /// move them.
+    highlight: Vec<(String, Highlights)>,
+    spell_check: bool,
+    /// The misspelled words found so far. Edits move them until their line
+    /// is checked again.
+    misspelled: Highlights,
+    /// The spelling of recently checked texts.
+    spelled: HashMap<String, Rc<[Range<usize>]>>,
+    /// What the last check covers, or the one `spelling_task` will.
+    spelling_view: Option<SpellingView>,
+    spelling_task: Option<Task<()>>,
+    /// The caret while the word it is in is being typed.
+    typing_at: Option<usize>,
     /// The texts recent `change` events reported, oldest first. A controlled
     /// `value` that matches one is that event coming back, not a new value.
     /// The edits undoing each change reported to JS, oldest first, so a
@@ -803,8 +1043,9 @@ impl TextEditorState {
             emits_key_down: false,
             emits_key_up: false,
             emits_selection_change: false,
+            emits_scroll_change: false,
             focus_handle,
-            rows: Counts::new(vec![1; segments.total()]),
+            rows: Counts::new(vec![ROW_UNITS; segments.total()]),
             segments,
             long_line: RefCell::new(None),
             content,
@@ -814,13 +1055,20 @@ impl TextEditorState {
             multiline,
             masked: false,
             read_only: false,
+            submit_on_enter: true,
+            indent: None,
             min_rows: 1,
             max_rows: if multiline { 10 } else { 1 },
             selected_range: cursor..cursor,
             selection_reversed: false,
             marked_range: None,
             is_selecting: false,
+            select_unit: SelectUnit::Character,
+            select_origin: cursor..cursor,
+            scroll: Rc::default(),
             scroll_top: 0.0,
+            reported_scroll: None,
+            thumb_grab: None,
             scroll_left: 0.0,
             follow_cursor: true,
             shape: None,
@@ -834,7 +1082,13 @@ impl TextEditorState {
             blink_anchor: cx.background_executor().now(),
             blink_task: None,
             syntax_palette: theme.syntax,
-            highlight: Highlights::default(),
+            highlight: Vec::new(),
+            spell_check: false,
+            misspelled: Highlights::default(),
+            spelled: HashMap::new(),
+            spelling_view: None,
+            spelling_task: None,
+            typing_at: None,
             echoes: VecDeque::new(),
             reported_selection: Selection::caret(cursor),
             capture_keys: Rc::from([]),
@@ -848,11 +1102,61 @@ impl TextEditorState {
             })
     }
 
-    fn mark_focus_step(&self, cx: &mut Context<Self>) {
-        if self.captures_dispatched_key() {
+    /// Tab (`forward`) or Shift+Tab: indent, or leave it to focus navigation.
+    fn tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let captured = self.captures_dispatched_key();
+        if let Some(indent) = self.indent.clone().filter(|_| !captured && !self.read_only) {
+            self.indent_selection(&indent, forward, cx);
+            return;
+        }
+        if captured {
             FOCUS_STEP_CAPTURED.set(true);
         }
         cx.propagate();
+    }
+
+    /// Insert `indent` at the caret, or indent every selected line; with
+    /// `forward` false, take one level off each. One undo step.
+    fn indent_selection(&mut self, indent: &str, forward: bool, cx: &mut Context<Self>) {
+        let range = self.selected_range.clone();
+        let first = self.content.line_of(range.start);
+        let mut last = self.content.line_of(range.end);
+        if forward && first == last {
+            self.edit_range(range, indent, EditKind::Other, cx);
+            return;
+        }
+        // A selection ending at a line's start does not include that line.
+        if last > first && self.content.line_start(last) == range.end {
+            last -= 1;
+        }
+        // Last first, so each edit's offsets hold when it is applied.
+        let edits: Vec<Edit> = (first..=last)
+            .rev()
+            .filter_map(|line| {
+                let (start, text) = self.content.line_with_newline(line);
+                if forward {
+                    let blank = text.trim_end_matches(['\r', '\n']).is_empty();
+                    return (!blank).then(|| Edit::new(start..start, indent.to_string()));
+                }
+                let width = indent_width(text, indent);
+                (width > 0).then(|| Edit::new(start..start + width, String::new()))
+            })
+            .collect();
+        if edits.is_empty() {
+            return;
+        }
+        let before = self.selection();
+        // The indent of a line selected from its start joins the selection.
+        let moved = edits.iter().fold(range, |range, edit| {
+            let change = edit.change();
+            let start = rebase_offset(range.start, change, Bias::Before);
+            start..rebase_offset(range.end, change, Bias::After).max(start)
+        });
+        let inverse = self.commit(edits, EditOrigin::User, cx);
+        self.set_selection(Selection::from_range(moved, before.reversed()));
+        self.marked_range = None;
+        self.history
+            .record_transaction(Transaction::new(inverse, before, self.selection()));
     }
 
     /// Wraps an action handler so a captured key passes through it to the
@@ -921,7 +1225,10 @@ impl TextEditorState {
                 });
             }
             changes.push(change);
-            self.highlight.map(edit.change());
+            for (_, highlight) in &mut self.highlight {
+                highlight.map(edit.change());
+            }
+            self.misspelled.map(edit.change());
             let first_line = self.content.line_of(edit.range.start);
             let last_line = self.content.line_of(edit.range.end);
             let old_segments = self.segments.start_of(first_line)
@@ -933,7 +1240,7 @@ impl TextEditorState {
             // seldom changes much how the text around it wraps.
             let kept = self.rows.slice(old_segments.clone());
             let rows = (0..counts.iter().sum())
-                .map(|segment| kept.get(segment).copied().unwrap_or(1))
+                .map(|segment| kept.get(segment).copied().unwrap_or(ROW_UNITS))
                 .collect();
             self.segments.splice(first_line..last_line + 1, counts);
             self.rows.splice(old_segments, rows);
@@ -962,6 +1269,7 @@ impl TextEditorState {
         self.selected_range = caret..caret;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.typing_at = Some(caret);
         let now = cx.background_executor().now();
         self.history.record(
             inverse.pop().expect("one edit"),
@@ -1062,10 +1370,10 @@ impl TextEditorState {
         if !self.emits_selection_change {
             return;
         }
-        let caret = self.point_for_index(selection.head, window).map(|caret| TextCaretPayload {
+        let caret = self.caret_at(selection.head, window).map(|(caret, height)| TextCaretPayload {
             x: f32::from(bounds.left() + caret.x - px(self.scroll_left)) as f64,
             y: f32::from(bounds.top() + caret.y - px(self.scroll_top)) as f64,
-            height: f32::from(self.line_height) as f64,
+            height: f32::from(height) as f64,
         });
         let selections = vec![TextSelectionPayload {
             anchor: self.offset_to_utf16(selection.anchor) as f64,
@@ -1077,6 +1385,111 @@ impl TextEditorState {
             payload.selections = Some(selections);
             payload.caret = caret;
         });
+    }
+
+    /// Report the scroll position if it or its range changed, once per frame.
+    fn emit_scroll_change(&mut self, viewport_height: f32) {
+        self.scroll.top.set(self.scroll_top);
+        let max = (self.content_height() - viewport_height).max(0.0);
+        if !self.multiline || self.reported_scroll == Some((self.scroll_top, max)) {
+            return;
+        }
+        self.reported_scroll = Some((self.scroll_top, max));
+        if self.emits_scroll_change {
+            emit_event_full(&self.callback, self.element_id, "scrollChange", |payload| {
+                payload.scroll_x = Some(0.0);
+                payload.scroll_y = Some(f64::from(self.scroll_top));
+                payload.max_scroll_x = Some(0.0);
+                payload.max_scroll_y = Some(f64::from(max));
+            });
+        }
+    }
+
+    /// Forget every misspelled word; the next frame checks again if it is on.
+    fn stop_spelling(&mut self) {
+        self.misspelled = Highlights::default();
+        self.spelling_view = None;
+        self.spelling_task = None;
+    }
+
+    /// Check the spelling of the lines laid out for this frame once typing
+    /// and scrolling pause, unless that was done.
+    fn schedule_spelling(&mut self, cx: &mut Context<Self>) {
+        let (Some(first), Some(last)) = (self.visible.first(), self.visible.last()) else {
+            return;
+        };
+        if !self.spell_check || self.content.is_empty() {
+            return;
+        }
+        let view = SpellingView {
+            revision: self.revisions.revision(),
+            range: first.start..last.start + last.layout.len(),
+            typing_at: self.typing_at,
+        };
+        if self.spelling_view.as_ref() == Some(&view) {
+            return;
+        }
+        self.spelling_view = Some(view);
+        self.spelling_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SPELLING_PAUSE).await;
+            this.update(cx, |state, cx| state.check_spelling(cx)).ok();
+        }));
+    }
+
+    fn check_spelling(&mut self, cx: &mut Context<Self>) {
+        // An edit since is drawn by a frame that schedules another check.
+        let Some(view) = self.spelling_view.clone() else {
+            return;
+        };
+        if view.revision != self.revisions.revision() {
+            return;
+        }
+        if self.spelled.len() > SPELLING_CACHE {
+            self.spelled.clear();
+        }
+        let style = SpanStyle { misspelled: true, ..Default::default() };
+        let mut found = Vec::new();
+        for segment in self.segment_of(view.range.start)..=self.segment_of(view.range.end) {
+            let (start, text) = self.segment_text(segment);
+            let words = match self.spelled.get(text) {
+                Some(words) => words.clone(),
+                None => {
+                    let text = text.to_string();
+                    let words: Rc<[Range<usize>]> = crate::spelling::check(&text).into();
+                    self.spelled.insert(text, words.clone());
+                    words
+                }
+            };
+            found.extend(
+                words
+                    .iter()
+                    .map(|word| start + word.start..start + word.end)
+                    .filter(|word| !view.typing_at.is_some_and(|at| word.start <= at && at <= word.end))
+                    .map(|range| HighlightSpan { range, style }),
+            );
+        }
+        let end = self.segment_of(view.range.end);
+        let end = self.segment_text(end).0 + self.segment_text(end).1.len();
+        self.misspelled.replace(view.range.start..end, found);
+        cx.notify();
+    }
+
+    /// The marked word at `offset` and what to replace it with, or null.
+    fn spelling_at(&self, offset: usize) -> serde_json::Value {
+        let line = self.line_range_at(offset);
+        let word = self
+            .misspelled
+            .overlapping(line)
+            .map(|span| span.range)
+            .find(|word| word.start <= offset && offset <= word.end);
+        match word {
+            Some(word) => serde_json::json!({
+                "start": self.offset_to_utf16(word.start),
+                "end": self.offset_to_utf16(word.end),
+                "suggestions": crate::spelling::suggestions(&self.content.slice(word)),
+            }),
+            None => serde_json::Value::Null,
+        }
     }
 
     /// Run a controller method from JS. Offsets in and out are UTF-16.
@@ -1114,6 +1527,10 @@ impl TextEditorState {
             "setHighlights" => {
                 let args: SetHighlightsArgs = parse_args(method, args)?;
                 self.set_highlights_from_js(args, cx)
+            }
+            "getSpelling" => {
+                let args: SpellingArgs = parse_args(method, args)?;
+                Ok(self.spelling_at(self.offset_from_utf16(args.offset)))
             }
             _ => Err(format!("<{}> has no method {method:?}", self.element_type())),
         }
@@ -1240,10 +1657,7 @@ impl TextEditorState {
                     highlight.start, highlight.end
                 ));
             }
-            let kind = HighlightKind::from_token(&highlight.token).ok_or_else(|| {
-                format!("setHighlights: unknown token {:?}", highlight.token)
-            })?;
-            spans.push((highlight.start..highlight.end, kind));
+            spans.push((highlight.start..highlight.end, highlight.style()?));
         }
         spans.sort_by_key(|(range, _)| range.start);
         if spans.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
@@ -1310,12 +1724,19 @@ impl TextEditorState {
             .chunks(2)
             .zip(&spans)
             .filter(|(span, _)| span[0] < span[1])
-            .map(|(span, (_, kind))| HighlightSpan {
+            .map(|(span, (_, style))| HighlightSpan {
                 range: span[0]..span[1],
-                kind: *kind,
+                style: *style,
             })
             .collect();
-        self.highlight.replace(bytes[0]..bytes[bytes.len() - 1], added);
+        let index = self.highlight.iter().position(|(name, _)| *name == args.layer);
+        let index = index.unwrap_or_else(|| {
+            // The unnamed layer is the lowest, whenever it is set.
+            let index = if args.layer.is_empty() { 0 } else { self.highlight.len() };
+            self.highlight.insert(index, (args.layer, Highlights::default()));
+            index
+        });
+        self.highlight[index].1.replace(bytes[0]..bytes[bytes.len() - 1], added);
         cx.notify();
         Ok(serde_json::json!({ "applied": true, "revision": self.revisions.revision() }))
     }
@@ -1341,6 +1762,7 @@ impl TextEditorState {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.history.break_group();
+        self.typing_at = None;
         self.follow_cursor = true;
         self.reset_blink(cx);
         cx.notify();
@@ -1349,6 +1771,7 @@ impl TextEditorState {
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         let offset = self.content.clamp(offset);
         self.history.break_group();
+        self.typing_at = None;
         if self.selection_reversed {
             self.selected_range.start = offset;
         } else {
@@ -1511,13 +1934,13 @@ impl TextEditorState {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(offset) = self.vertical_target(-1.0, window) {
+        if let Some(offset) = self.next_row(false, window) {
             self.move_to(offset, cx);
         }
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(offset) = self.vertical_target(1.0, window) {
+        if let Some(offset) = self.next_row(true, window) {
             self.move_to(offset, cx);
         }
     }
@@ -1531,13 +1954,13 @@ impl TextEditorState {
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(offset) = self.vertical_target(-1.0, window) {
+        if let Some(offset) = self.next_row(false, window) {
             self.select_to(offset, cx);
         }
     }
 
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(offset) = self.vertical_target(1.0, window) {
+        if let Some(offset) = self.next_row(true, window) {
             self.select_to(offset, cx);
         }
     }
@@ -1684,13 +2107,61 @@ impl TextEditorState {
         }
     }
 
-    fn submit(&mut self, _: &Submit, _: &mut Window, _: &mut Context<Self>) {
-        self.emit_submit();
+    fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submit_on_enter {
+            self.emit_submit();
+        } else {
+            self.newline(&Newline, window, cx);
+        }
     }
 
-    fn vertical_target(&mut self, direction: f32, window: &Window) -> Option<usize> {
+    fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(offset) = self.page_target(-1.0, window) {
+            self.move_to(offset, cx);
+        }
+    }
+
+    fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(offset) = self.page_target(1.0, window) {
+            self.move_to(offset, cx);
+        }
+    }
+
+    fn select_page_up(&mut self, _: &SelectPageUp, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(offset) = self.page_target(-1.0, window) {
+            self.select_to(offset, cx);
+        }
+    }
+
+    fn select_page_down(&mut self, _: &SelectPageDown, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(offset) = self.page_target(1.0, window) {
+            self.select_to(offset, cx);
+        }
+    }
+
+    /// Where the caret lands a page away: the view's height less one line,
+    /// which stays in sight. The view scrolls along with it.
+    fn page_target(&mut self, direction: f32, window: &Window) -> Option<usize> {
+        let line_height = f32::from(self.line_height);
+        let height = self.last_bounds.map_or(0.0, |bounds| f32::from(bounds.size.height));
+        let distance = direction * (height - line_height).max(line_height);
+        let target = self.vertical_target(distance, window)?;
+        // Prepaint clamps this to the text.
+        self.scroll_top += distance;
+        Some(target)
+    }
+
+    /// The offset in the row below the caret's, or above it.
+    fn next_row(&mut self, down: bool, window: &Window) -> Option<usize> {
+        let (_, height) = self.caret_at(self.cursor_offset(), window)?;
+        // Just past the caret's own row.
+        self.vertical_target(if down { f32::from(height) + 1.0 } else { -1.0 }, window)
+    }
+
+    /// The offset `distance` pixels below the caret, or above when negative.
+    fn vertical_target(&mut self, distance: f32, window: &Window) -> Option<usize> {
         let current = self.point_for_index(self.cursor_offset(), window)?;
-        let target_y = f32::from(current.y) + direction * f32::from(self.line_height);
+        let target_y = f32::from(current.y) + distance;
         if target_y < 0.0 {
             return Some(0);
         }
@@ -1702,7 +2173,16 @@ impl TextEditorState {
 
     /// The height of every line, measured or estimated.
     fn content_height(&self) -> f32 {
-        self.rows.total() as f32 * f32::from(self.line_height)
+        self.rows.total() as f32 * self.unit_height()
+    }
+
+    /// The height in pixels of one of `ROW_UNITS`.
+    fn unit_height(&self) -> f32 {
+        f32::from(self.line_height) / ROW_UNITS as f32
+    }
+
+    fn row_height(&self, row_units: usize) -> Pixels {
+        px(row_units as f32 * self.unit_height())
     }
 
     /// How many segments `line` is laid out in.
@@ -1760,10 +2240,10 @@ impl TextEditorState {
     /// Shape `segment` the way the last layout shapes text, and record how
     /// many rows it takes. GPUI keeps the previous frame's line layouts, so a
     /// segment shaped again with the same text and runs costs a cache lookup.
-    fn shape_segment(&mut self, segment: usize, window: &Window) -> Option<WrappedLine> {
+    fn shape_segment(&mut self, segment: usize, window: &Window) -> Option<ShapedSegment> {
         let style = self.shape.clone()?;
         let layout = self.shape_segment_with(segment, &style, window)?;
-        self.rows.set(segment, layout.wrap_boundaries.len() + 1);
+        self.rows.set(segment, layout.units());
         Some(layout)
     }
 
@@ -1773,7 +2253,8 @@ impl TextEditorState {
         segment: usize,
         style: &ShapeStyle,
         window: &Window,
-    ) -> Option<WrappedLine> {
+    ) -> Option<ShapedSegment> {
+        let mut font_size = style.font_size;
         let (text, runs) = if self.content.is_empty() {
             let run = TextRun {
                 len: self.placeholder.len(),
@@ -1788,15 +2269,23 @@ impl TextEditorState {
             let (start, text) = self.segment_text(segment);
             let end = start + text.len();
             // Highlights would show the text's structure through the mask.
-            let highlight = (!self.masked).then_some(&self.highlight);
-            let spans: Vec<_> = highlight
-                .into_iter()
-                .flat_map(|highlight| highlight.overlapping(start..end))
-                .map(|span| HighlightSpan {
-                    range: span.range.start.max(start) - start..span.range.end.min(end) - start,
-                    kind: span.kind,
+            let layers = self.highlight.iter().map(|(_, layer)| layer).chain([&self.misspelled]);
+            let layers: Vec<Vec<HighlightSpan>> = layers
+                .filter(|_| !self.masked)
+                .map(|layer| {
+                    layer
+                        .overlapping(start..end)
+                        .map(|span| HighlightSpan {
+                            range: span.range.start.max(start) - start..span.range.end.min(end) - start,
+                            style: span.style,
+                        })
+                        .collect()
                 })
                 .collect();
+            // GPUI lays a line out in one size: its largest.
+            for size in layers.iter().flatten().filter_map(|span| span.style.font_size) {
+                font_size = font_size.max(px(size));
+            }
             let marked = self
                 .marked_range
                 .as_ref()
@@ -1811,7 +2300,7 @@ impl TextEditorState {
             };
             let runs = editor_runs(
                 &text,
-                &spans,
+                &layers,
                 &self.syntax_palette,
                 &style.font,
                 style.color,
@@ -1821,7 +2310,7 @@ impl TextEditorState {
         };
         let layout = window
             .text_system()
-            .shape_text(text, style.font_size, &runs, style.wrap_width, None)
+            .shape_text(text, font_size, &runs, style.wrap_width, None)
             .ok()?
             .into_iter()
             .next()?;
@@ -1829,34 +2318,43 @@ impl TextEditorState {
         {
             self.shaped += 1;
         }
-        Some(layout)
+        let row_units = (font_size / style.font_size * ROW_UNITS as f32).ceil() as usize;
+        Some(ShapedSegment { layout, row_units })
     }
 
     fn point_for_index(&mut self, index: usize, window: &Window) -> Option<Point<Pixels>> {
+        self.caret_at(index, window).map(|(point, _)| point)
+    }
+
+    /// Where the caret at `index` is, and the height of its row.
+    fn caret_at(&mut self, index: usize, window: &Window) -> Option<(Point<Pixels>, Pixels)> {
         let segment = self.segment_of(index);
         let (start, text) = self.segment_text(segment);
         let local = if self.masked { masked_index(text, index - start) } else { index - start };
-        let layout = self.shape_segment(segment, window)?;
-        let local = layout.position_for_index(local, self.line_height)?;
-        let top = self.rows.start_of(segment) as f32 * f32::from(self.line_height);
-        Some(point(local.x, local.y + px(top)))
+        let shaped = self.shape_segment(segment, window)?;
+        let row_height = self.row_height(shaped.row_units);
+        let local = shaped.layout.position_for_index(local, row_height)?;
+        let top = self.rows.start_of(segment) as f32 * self.unit_height();
+        Some((point(local.x, local.y + px(top)), row_height))
     }
 
     fn index_for_point(&mut self, position: Point<Pixels>, window: &Window) -> usize {
         if self.content.is_empty() {
             return 0;
         }
-        let line_height = f32::from(self.line_height);
         let y = f32::from(position.y).max(0.0);
-        let (segment, first_row) = self.rows.item_at((y / line_height) as usize);
+        let (segment, first_unit) = self.rows.item_at((y / self.unit_height()) as usize);
         let (start, _) = self.segment_text(segment);
-        let Some(layout) = self.shape_segment(segment, window) else {
+        let Some(shaped) = self.shape_segment(segment, window) else {
             return start;
         };
-        let height = f32::from(layout.size(self.line_height).height);
-        let local_y = (y - first_row as f32 * line_height).clamp(0.0, (height - 1.0).max(0.0));
-        let index = layout
-            .closest_index_for_position(point(position.x, px(local_y)), self.line_height)
+        let row_height = self.row_height(shaped.row_units);
+        let height = f32::from(shaped.layout.size(row_height).height);
+        let local_y =
+            (y - first_unit as f32 * self.unit_height()).clamp(0.0, (height - 1.0).max(0.0));
+        let index = shaped
+            .layout
+            .closest_index_for_position(point(position.x, px(local_y)), row_height)
             .unwrap_or_else(|index| index);
         let index = if self.masked { unmasked_index(self.segment_text(segment).1, index) } else { index };
         (start + index).min(self.content.len())
@@ -1882,23 +2380,127 @@ impl TextEditorState {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        if self.press_scrollbar(event.position) {
+            cx.notify();
+            return;
+        }
         self.is_selecting = true;
         let index = self.index_for_mouse_position(event.position, window);
-        if event.modifiers.shift {
+        self.press(index, event.click_count, event.modifiers.shift, cx);
+    }
+
+    /// Select from a press at `index`, by the number of clicks.
+    fn press(&mut self, index: usize, clicks: usize, extend: bool, cx: &mut Context<Self>) {
+        self.select_unit = match clicks {
+            _ if extend => SelectUnit::Character,
+            0 | 1 => SelectUnit::Character,
+            2 => SelectUnit::Word,
+            _ => SelectUnit::Line,
+        };
+        if extend {
             self.select_to(index, cx);
-        } else {
+        } else if self.select_unit == SelectUnit::Character {
             self.move_to(index, cx);
+        } else {
+            self.select_origin = self.unit_at(index);
+            self.drag_to(index, cx);
         }
+    }
+
+    /// The word or line at `index`. A masked text is one word.
+    fn unit_at(&self, index: usize) -> Range<usize> {
+        if self.masked {
+            return 0..self.content.len();
+        }
+        let line = self.line_range_at(index);
+        match self.select_unit {
+            SelectUnit::Character => index..index,
+            SelectUnit::Line => line,
+            SelectUnit::Word => {
+                let word = crate::text::selection::word_range(
+                    &self.content.slice(line.clone()),
+                    index - line.start,
+                );
+                line.start + word.start..line.start + word.end
+            }
+        }
+    }
+
+    /// Extend the selection to `index` by whole words or lines, keeping the
+    /// one it started on.
+    fn drag_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.select_unit == SelectUnit::Character {
+            self.select_to(index, cx);
+            return;
+        }
+        let unit = self.unit_at(index);
+        let origin = self.select_origin.clone();
+        let backwards = unit.start < origin.start;
+        let (anchor, head) = if backwards {
+            (origin.end, unit.start)
+        } else {
+            (origin.start, unit.end.max(origin.end))
+        };
+        self.move_to(anchor, cx);
+        self.select_to(head, cx);
+    }
+
+    /// The scrollbar's thumb along the view's height, when the text
+    /// overflows it.
+    fn scroll_thumb(&self) -> Option<Thumb> {
+        let height = f64::from(f32::from(self.last_bounds?.size.height));
+        let content = f64::from(self.content_height());
+        // Half a pixel is rounding, not overflow.
+        if !self.multiline || content <= height + 0.5 {
+            return None;
+        }
+        thumb(height, height, content, f64::from(self.scroll_top))
+    }
+
+    /// Start dragging the scrollbar if `position` is on it. A press beside
+    /// the thumb brings the thumb there first.
+    fn press_scrollbar(&mut self, position: Point<Pixels>) -> bool {
+        let (Some(thumb), Some(bounds)) = (self.scroll_thumb(), self.last_bounds) else {
+            return false;
+        };
+        if position.x < bounds.right() - px(SCROLLBAR_WIDTH + SCROLLBAR_INSET) {
+            return false;
+        }
+        let along = f64::from(f32::from(position.y - bounds.top()));
+        let on_thumb = (thumb.start..thumb.start + thumb.len).contains(&along);
+        self.thumb_grab = Some(if on_thumb { along - thumb.start } else { thumb.len / 2.0 });
+        self.drag_scrollbar(position);
+        true
+    }
+
+    fn drag_scrollbar(&mut self, position: Point<Pixels>) {
+        let (Some(grab), Some(thumb), Some(bounds)) =
+            (self.thumb_grab, self.scroll_thumb(), self.last_bounds)
+        else {
+            return;
+        };
+        let height = f64::from(f32::from(bounds.size.height));
+        let along = f64::from(f32::from(position.y - bounds.top()));
+        let content = f64::from(self.content_height());
+        self.scroll_top =
+            offset_for_thumb(height, thumb.len, height, content, along - grab) as f32;
+        self.follow_cursor = false;
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.is_selecting = false;
+        self.thumb_grab = None;
     }
 
+    /// Runs for moves anywhere in the window, so a drag goes on outside the
+    /// editor.
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_selecting {
+        if self.thumb_grab.is_some() {
+            self.drag_scrollbar(event.position);
+            cx.notify();
+        } else if self.is_selecting {
             let index = self.index_for_mouse_position(event.position, window);
-            self.select_to(index, cx);
+            self.drag_to(index, cx);
         }
     }
 
@@ -1970,24 +2572,25 @@ impl TextEditorState {
             color: style.color,
             wrap_width: self.multiline.then_some(width),
         };
-        let (mut segment, mut rows) = (0, 0);
+        let (mut segment, mut units) = (0, 0);
+        let max_units = max_rows * ROW_UNITS;
         let height = if self.shape.as_ref() == Some(&shape) {
-            while rows <= max_rows && segment < self.rows.len() {
+            while units <= max_units && segment < self.rows.len() {
                 self.shape_segment(segment, window);
-                rows += self.rows.get(segment);
+                units += self.rows.get(segment);
                 segment += 1;
             }
             self.content_height()
         } else {
             let segments = self.segments.total();
-            while rows <= max_rows && segment < segments {
-                rows += self
+            while units <= max_units && segment < segments {
+                units += self
                     .shape_segment_with(segment, &shape, window)
-                    .map_or(1, |layout| layout.wrap_boundaries.len() + 1);
+                    .map_or(ROW_UNITS, |shaped| shaped.units());
                 segment += 1;
             }
             // Segments below count one row each, as unmeasured ones do.
-            (rows + segments - segment) as f32 * f32::from(self.line_height)
+            (units + (segments - segment) * ROW_UNITS) as f32 * self.unit_height()
         };
         self.layout_style = Some(shape);
         height.max(f32::from(self.line_height))
@@ -2001,7 +2604,7 @@ impl TextEditorState {
         };
         shape.wrap_width = self.multiline.then_some(width);
         if self.shape.as_ref() != Some(&shape) {
-            self.rows = Counts::new(vec![1; self.segments.total()]);
+            self.rows = Counts::new(vec![ROW_UNITS; self.segments.total()]);
             self.shape = Some(shape);
         }
     }
@@ -2010,21 +2613,21 @@ impl TextEditorState {
     /// keeping the line at the top of the view in place while their measured
     /// rows replace the estimates.
     fn layout_visible(&mut self, viewport_height: f32, window: &Window) {
-        let line_height = f32::from(self.line_height);
-        let view_rows = (viewport_height / line_height).ceil() as usize + 1;
-        let (anchor, anchor_row) = self.rows.item_at((self.scroll_top / line_height) as usize);
-        let anchor_offset = self.scroll_top - anchor_row as f32 * line_height;
-        let (first, _) = self.rows.item_at(anchor_row.saturating_sub(view_rows));
+        let unit_height = self.unit_height();
+        let view_units = (viewport_height / unit_height).ceil() as usize + ROW_UNITS;
+        let (anchor, anchor_unit) = self.rows.item_at((self.scroll_top / unit_height) as usize);
+        let anchor_offset = self.scroll_top - anchor_unit as f32 * unit_height;
+        let (first, _) = self.rows.item_at(anchor_unit.saturating_sub(view_units));
         let mut shaped = Vec::new();
         for segment in first..anchor {
-            shaped.extend(self.shape_segment(segment, window).map(|layout| (segment, layout)));
+            shaped.extend(self.shape_segment(segment, window).map(|line| (segment, line)));
         }
-        let anchor_row = self.rows.start_of(anchor);
-        self.scroll_top = anchor_row as f32 * line_height + anchor_offset;
-        let last_row = anchor_row + 2 * view_rows;
+        let anchor_unit = self.rows.start_of(anchor);
+        self.scroll_top = anchor_unit as f32 * unit_height + anchor_offset;
+        let last_unit = anchor_unit + 2 * view_units;
         let mut segment = anchor;
-        while segment < self.rows.len() && self.rows.start_of(segment) <= last_row {
-            shaped.extend(self.shape_segment(segment, window).map(|layout| (segment, layout)));
+        while segment < self.rows.len() && self.rows.start_of(segment) <= last_unit {
+            shaped.extend(self.shape_segment(segment, window).map(|line| (segment, line)));
             segment += 1;
         }
         self.scroll_top = self
@@ -2032,24 +2635,52 @@ impl TextEditorState {
             .clamp(0.0, (self.content_height() - viewport_height).max(0.0));
         self.visible = shaped
             .into_iter()
-            .map(|(segment, layout)| VisibleLine {
+            .map(|(segment, line)| VisibleLine {
                 start: self.segment_text(segment).0,
-                top: self.rows.start_of(segment) as f32 * line_height,
-                layout,
+                top: self.rows.start_of(segment) as f32 * unit_height,
+                row_height: self.row_height(line.row_units),
+                layout: line.layout,
             })
             .collect();
     }
 
+    /// Take a position set through `scrollTo`. Before the first paint the
+    /// lines above it are measured, so it lands on the text it was read at.
+    fn take_scroll_target(&mut self, viewport_height: f32, window: &Window) {
+        let Some(target) = self.scroll.target.take() else {
+            return;
+        };
+        self.scroll_top = target;
+        self.follow_cursor = false;
+        if self.reported_scroll.is_none() {
+            let last = ((target + viewport_height) / self.unit_height()) as usize;
+            let mut segment = 0;
+            while segment < self.rows.len().min(MEASURED_AHEAD) && self.rows.start_of(segment) <= last {
+                self.shape_segment(segment, window);
+                segment += 1;
+            }
+        }
+        // Measure the last lines before clamping to them, to reach the end.
+        let view_units = (viewport_height / self.unit_height()).ceil() as usize;
+        if target + viewport_height >= self.content_height() {
+            let mut segment = self.rows.len();
+            let mut units = 0;
+            while segment > 0 && units < view_units {
+                segment -= 1;
+                self.shape_segment(segment, window);
+                units += self.rows.get(segment);
+            }
+        }
+    }
+
     fn clamp_scroll(&mut self, viewport_width: f32, viewport_height: f32, window: &Window) {
         if self.follow_cursor {
-            if let Some(cursor) = self.point_for_index(self.cursor_offset(), window) {
+            if let Some((cursor, height)) = self.caret_at(self.cursor_offset(), window) {
                 let cursor_top = f32::from(cursor.y);
                 if cursor_top < self.scroll_top {
                     self.scroll_top = cursor_top;
-                } else if cursor_top + f32::from(self.line_height)
-                    > self.scroll_top + viewport_height
-                {
-                    self.scroll_top = cursor_top + f32::from(self.line_height) - viewport_height;
+                } else if cursor_top + f32::from(height) > self.scroll_top + viewport_height {
+                    self.scroll_top = cursor_top + f32::from(height) - viewport_height;
                 }
                 if !self.multiline {
                     let cursor_left = f32::from(cursor.x);
@@ -2069,7 +2700,7 @@ impl TextEditorState {
         } else {
             let content_width = self
                 .shape_segment(0, window)
-                .map_or(0.0, |line| f32::from(line.unwrapped_layout.width));
+                .map_or(0.0, |line| f32::from(line.layout.unwrapped_layout.width));
             self.scroll_left
                 .clamp(0.0, (content_width + 2.0 - viewport_width).max(0.0))
         };
@@ -2192,13 +2823,13 @@ impl EntityInputHandler for TextEditorState {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
-        let start = self.point_for_index(range.start, window)?;
+        let (start, height) = self.caret_at(range.start, window)?;
         Some(Bounds::new(
             point(
                 bounds.left() + start.x - px(self.scroll_left),
                 bounds.top() + start.y - px(self.scroll_top),
             ),
-            size(px(2.0), self.line_height),
+            size(px(2.0), height),
         ))
     }
 
@@ -2284,18 +2915,21 @@ impl gpui::Render for TextEditorState {
             .on_action(cx.listener(Self::unless_captured(Self::redo)))
             .on_action(cx.listener(Self::unless_captured(Self::newline)))
             .on_action(cx.listener(Self::unless_captured(Self::submit)))
+            .on_action(cx.listener(Self::unless_captured(Self::page_up)))
+            .on_action(cx.listener(Self::unless_captured(Self::page_down)))
+            .on_action(cx.listener(Self::unless_captured(Self::select_page_up)))
+            .on_action(cx.listener(Self::unless_captured(Self::select_page_down)))
             // Tab focus navigation is the window's; the root's handler leaves
             // focus here when this editor captures the key.
             .on_action(cx.listener(|this, _: &crate::renderer::FocusNext, _, cx| {
-                this.mark_focus_step(cx)
+                this.tab(true, cx)
             }))
             .on_action(cx.listener(|this, _: &crate::renderer::FocusPrevious, _, cx| {
-                this.mark_focus_step(cx)
+                this.tab(false, cx)
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .when(emits_key_down || !capture_keys.is_empty(), move |editor| {
                 editor.on_key_down(move |event, _window, cx| {
@@ -2340,6 +2974,8 @@ struct EditorTextElement {
 }
 
 struct EditorPrepaint {
+    /// The scrollbar's thumb, and the area that shows the arrow cursor.
+    scrollbar: Option<(PaintQuad, gpui::Hitbox)>,
     caret: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
 }
@@ -2394,41 +3030,42 @@ impl gpui::Element for EditorTextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> EditorPrepaint {
-        self.input.update(cx, |input, _| {
+        self.input.update(cx, |input, cx| {
             input.last_bounds = Some(bounds);
             input.set_draw_width(bounds.size.width);
             let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            input.take_scroll_target(height, window);
             input.clamp_scroll(width, height, window);
             input.layout_visible(height, window);
             input.emit_selection_change(bounds, window);
+            input.schedule_spelling(cx);
             let origin = point(
                 bounds.left() - px(input.scroll_left),
                 bounds.top() - px(input.scroll_top),
             );
-            let line_height = input.line_height;
             let mut selection = Vec::new();
             let mut caret = None;
             if input.selected_range.is_empty() || input.content.is_empty() {
-                let caret_point = input
-                    .point_for_index(input.cursor_offset(), window)
-                    .unwrap_or(point(px(0.0), px(0.0)));
+                let (caret_point, caret_height) = input
+                    .caret_at(input.cursor_offset(), window)
+                    .unwrap_or((point(px(0.0), px(0.0)), input.line_height));
                 caret = Some(fill(
                     Bounds::new(
                         point(origin.x + caret_point.x, origin.y + caret_point.y),
-                        size(px(2.0), line_height),
+                        size(px(2.0), caret_height),
                     ),
                     input.caret_color,
                 ));
-            } else if let (Some(start), Some(end)) = (
-                input.point_for_index(input.selected_range.start, window),
-                input.point_for_index(input.selected_range.end, window),
+            } else if let (Some((start, start_height)), Some((end, end_height))) = (
+                input.caret_at(input.selected_range.start, window),
+                input.caret_at(input.selected_range.end, window),
             ) {
                 let color = gpui::rgba(0x7c86ff59);
                 if start.y == end.y {
                     selection.push(fill(
                         Bounds::from_corners(
                             point(origin.x + start.x, origin.y + start.y),
-                            point(origin.x + end.x, origin.y + start.y + line_height),
+                            point(origin.x + end.x, origin.y + start.y + start_height),
                         ),
                         color,
                     ));
@@ -2436,14 +3073,14 @@ impl gpui::Element for EditorTextElement {
                     selection.push(fill(
                         Bounds::from_corners(
                             point(origin.x + start.x, origin.y + start.y),
-                            point(bounds.right(), origin.y + start.y + line_height),
+                            point(bounds.right(), origin.y + start.y + start_height),
                         ),
                         color,
                     ));
-                    if end.y > start.y + line_height {
+                    if end.y > start.y + start_height {
                         // Clip the middle to the view: a selection may span
                         // far more rows than fit in a quad's coordinates.
-                        let top = (origin.y + start.y + line_height).max(bounds.top());
+                        let top = (origin.y + start.y + start_height).max(bounds.top());
                         let bottom = (origin.y + end.y).min(bounds.bottom());
                         if bottom > top {
                             selection.push(fill(
@@ -2458,13 +3095,28 @@ impl gpui::Element for EditorTextElement {
                     selection.push(fill(
                         Bounds::from_corners(
                             point(origin.x, origin.y + end.y),
-                            point(origin.x + end.x, origin.y + end.y + line_height),
+                            point(origin.x + end.x, origin.y + end.y + end_height),
                         ),
                         color,
                     ));
                 }
             }
-            EditorPrepaint { caret, selection }
+            input.emit_scroll_change(height);
+            let scrollbar = input.scroll_thumb().map(|thumb| {
+                let width = px(SCROLLBAR_WIDTH);
+                let left = bounds.right() - width - px(SCROLLBAR_INSET);
+                let bar = Bounds::new(
+                    point(left, bounds.top() + px(thumb.start as f32)),
+                    size(width, px(thumb.len as f32)),
+                );
+                let track = Bounds::from_corners(point(left, bounds.top()), bounds.bottom_right());
+                let color = crate::theme::with_alpha(window.text_style().color, 0.28);
+                (
+                    fill(bar, color).corner_radii(width / 2.0),
+                    window.insert_hitbox(track, gpui::HitboxBehavior::Normal),
+                )
+            });
+            EditorPrepaint { scrollbar, caret, selection }
         })
     }
 
@@ -2484,11 +3136,17 @@ impl gpui::Element for EditorTextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
+        let input = self.input.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == gpui::DispatchPhase::Bubble {
+                input.update(cx, |input, cx| input.on_mouse_move(event, window, cx));
+            }
+        });
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for quad in prepaint.selection.drain(..) {
                 window.paint_quad(quad);
             }
-            let (lines, line_height, scroll_top, scroll_left, display) =
+            let (lines, scroll_top, scroll_left, display) =
                 self.input.update(cx, |input, _| {
                     let lines = std::mem::take(&mut input.visible);
                     // The text of the lines shaped for this frame.
@@ -2509,7 +3167,6 @@ impl gpui::Element for EditorTextElement {
                     };
                     (
                         lines,
-                        input.line_height,
                         input.scroll_top,
                         input.scroll_left,
                         display,
@@ -2517,19 +3174,15 @@ impl gpui::Element for EditorTextElement {
                 });
             crate::text::log_painted_text(window, display);
             for line in &lines {
+                let origin = point(
+                    bounds.left() - px(scroll_left),
+                    bounds.top() + px(line.top - scroll_top),
+                );
+                let align = gpui::TextAlign::Left;
                 line.layout
-                    .paint(
-                        point(
-                            bounds.left() - px(scroll_left),
-                            bounds.top() + px(line.top - scroll_top),
-                        ),
-                        line_height,
-                        gpui::TextAlign::Left,
-                        Some(bounds),
-                        window,
-                        cx,
-                    )
+                    .paint_background(origin, line.row_height, align, Some(bounds), window, cx)
                     .ok();
+                line.layout.paint(origin, line.row_height, align, Some(bounds), window, cx).ok();
             }
             self.input.update(cx, |input, _| input.visible = lines);
             let caret_shown = self
@@ -2539,6 +3192,10 @@ impl gpui::Element for EditorTextElement {
                 if let Some(caret) = prepaint.caret.take() {
                     window.paint_quad(caret);
                 }
+            }
+            if let Some((bar, track)) = prepaint.scrollbar.take() {
+                window.paint_quad(bar);
+                window.set_cursor_style(CursorStyle::Arrow, &track);
             }
         });
     }
@@ -2550,7 +3207,7 @@ mod tests {
     use crate::syntax::HighlightKind;
 
     fn span(range: Range<usize>, kind: HighlightKind) -> HighlightSpan {
-        HighlightSpan { range, kind }
+        HighlightSpan { range, style: SpanStyle { token: Some(kind), ..Default::default() } }
     }
 
     #[test]
@@ -2560,7 +3217,7 @@ mod tests {
         let font = gpui::font("Menlo");
         // " é" is three bytes: the run lengths must follow bytes, not chars.
         let text = "ab\nSELECT é";
-        let highlight = vec![span(3..9, HighlightKind::Keyword)];
+        let highlight = [vec![span(3..9, HighlightKind::Keyword)]];
 
         let runs = editor_runs(text, &highlight, &palette, &font, plain, None);
         let lens: Vec<_> = runs.iter().map(|run| run.len).collect();
@@ -2594,6 +3251,29 @@ mod tests {
         let runs = editor_runs("a\nb", &[], &palette, &gpui::font("Menlo"), plain, None);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].len, 3);
+    }
+
+    #[test]
+    fn layers_combine_where_they_overlap() {
+        let palette = Theme::dark().syntax;
+        let plain = gpui::hsla(0.0, 0.0, 1.0, 1.0);
+        let search = HighlightSpan {
+            range: 2..6,
+            style: SpanStyle { background: Some(gpui::red()), bold: Some(true), ..Default::default() },
+        };
+        let layers = [vec![span(0..4, HighlightKind::Keyword)], vec![search]];
+        let runs = editor_runs("abcdefgh", &layers, &palette, &gpui::font("Menlo"), plain, None);
+        let shape: Vec<_> = runs
+            .iter()
+            .map(|run| {
+                let bold = run.font.weight == gpui::FontWeight::BOLD;
+                (run.len, run.color == palette.keyword, run.background_color.is_some(), bold)
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [(2, true, false, false), (2, true, true, true), (2, false, true, true), (2, false, false, false)]
+        );
     }
 
     #[test]
@@ -2670,6 +3350,287 @@ mod tests {
 
                 state.paste(&Paste, window, cx);
                 assert_eq!(state.content.to_string(), "仮名before");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn clicks_select_words_and_lines_and_drags_extend_them(cx: &mut gpui::TestAppContext) {
+        let text = "one two three\nfour five\nsix";
+        let window = cx.add_window(|_, cx| {
+            TextEditorState::new(1, text.into(), true, cx.focus_handle(), cx)
+        });
+        window
+            .update(cx, |state, _, cx| {
+                let selected = |state: &TextEditorState| {
+                    (&text[state.selected_range.clone()], state.selection_reversed)
+                };
+                state.press(5, 1, false, cx);
+                assert_eq!(state.selected_range, 5..5);
+                state.press(5, 2, false, cx);
+                assert_eq!(selected(state), ("two", false));
+                state.drag_to(9, cx);
+                assert_eq!(selected(state), ("two three", false));
+                state.drag_to(1, cx);
+                assert_eq!(selected(state), ("one two", true));
+                state.press(16, 3, false, cx);
+                assert_eq!(selected(state), ("four five", false));
+                state.drag_to(2, cx);
+                assert_eq!(selected(state), ("one two three\nfour five", true));
+                state.press(4, 1, false, cx);
+                state.press(7, 1, true, cx);
+                assert_eq!(selected(state), ("two", false));
+                state.masked = true;
+                state.press(5, 2, false, cx);
+                assert_eq!(selected(state), (text, false));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn tab_indents_the_selected_lines_as_one_undo_step(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, cx| {
+            let mut state =
+                TextEditorState::new(1, "a\n\nb\nc".into(), true, cx.focus_handle(), cx);
+            state.indent = Some("  ".into());
+            state
+        });
+        window
+            .update(cx, |state, window, cx| {
+                // Up to the start of "c", which therefore stays put.
+                state.set_selection(Selection { anchor: 0, head: 5 });
+                state.tab(true, cx);
+                assert_eq!(state.content.to_string(), "  a\n\n  b\nc");
+                assert_eq!(state.selection(), Selection { anchor: 0, head: 9 });
+                state.tab(false, cx);
+                assert_eq!(state.content.to_string(), "a\n\nb\nc");
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.content.to_string(), "  a\n\n  b\nc");
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.content.to_string(), "a\n\nb\nc");
+                assert_eq!(state.selection(), Selection { anchor: 0, head: 5 });
+
+                state.move_to(1, cx);
+                state.tab(true, cx);
+                assert_eq!(state.content.to_string(), "a  \n\nb\nc");
+                state.read_only = true;
+                state.tab(true, cx);
+                assert_eq!(state.content.to_string(), "a  \n\nb\nc");
+            })
+            .unwrap();
+        assert_eq!(indent_width("\tx", "  "), 1);
+        assert_eq!(indent_width("   x", "  "), 2);
+        assert_eq!(indent_width(" x", "\t"), 1);
+        assert_eq!(indent_width("x", "  "), 0);
+    }
+
+    #[gpui::test]
+    fn enter_adds_a_line_when_it_does_not_submit(cx: &mut gpui::TestAppContext) {
+        let window =
+            cx.add_window(|_, cx| TextEditorState::new(1, "a".into(), true, cx.focus_handle(), cx));
+        window
+            .update(cx, |state, window, cx| {
+                state.submit(&Submit, window, cx);
+                assert_eq!(state.content.to_string(), "a");
+                state.submit_on_enter = false;
+                state.submit(&Submit, window, cx);
+                assert_eq!(state.content.to_string(), "a\n");
+                state.read_only = true;
+                state.submit(&Submit, window, cx);
+                assert_eq!(state.content.to_string(), "a\n");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn page_keys_move_by_the_view_and_stop_at_the_ends(cx: &mut gpui::TestAppContext) {
+        let text: String = (0..100).map(|line| format!("line {line}\n")).collect();
+        let window = cx.add_window(|_, cx| {
+            let mut state = TextEditorState::new(1, text, true, cx.focus_handle(), cx);
+            (state.min_rows, state.max_rows) = (10, 10);
+            state.selected_range = 0..0;
+            state
+        });
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        window
+            .update(cx, |state, window, cx| {
+                let line = |state: &TextEditorState| state.content.line_of(state.cursor_offset());
+                state.page_down(&PageDown, window, cx);
+                assert_eq!(line(state), 9);
+                state.select_page_down(&SelectPageDown, window, cx);
+                assert_eq!((line(state), state.content.line_of(state.selected_range.start)), (18, 9));
+                state.page_up(&PageUp, window, cx);
+                assert_eq!(line(state), 9);
+                for _ in 0..3 {
+                    state.page_up(&PageUp, window, cx);
+                }
+                assert_eq!(state.selected_range, 0..0);
+                for _ in 0..20 {
+                    state.page_down(&PageDown, window, cx);
+                }
+                assert_eq!(state.cursor_offset(), state.content.len());
+            })
+            .unwrap();
+    }
+
+    fn draw(window: gpui::WindowHandle<TextEditorState>, cx: &mut gpui::TestAppContext) {
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_larger_highlight_makes_its_line_taller(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, cx| {
+            let text = "Title\nbody\nmore";
+            let mut state = TextEditorState::new(1, text.into(), true, cx.focus_handle(), cx);
+            (state.min_rows, state.max_rows) = (10, 10);
+            state
+        });
+        draw(window, cx);
+        window
+            .update(cx, |state, _, cx| {
+                let size = f32::from(state.shape.clone().unwrap().font_size);
+                let set = |state: &mut TextEditorState, args, cx: &mut Context<_>| {
+                    state.call("setHighlights", args, cx)
+                };
+                let title = serde_json::json!({
+                    "revision": 0,
+                    "highlights": [{ "start": 0, "end": 5, "bold": true, "fontSize": size * 2.0 }],
+                });
+                set(state, title, cx).unwrap();
+                let found = serde_json::json!({
+                    "revision": 0,
+                    "highlights": [{ "start": 1, "end": 3, "background": "#ffff00" }],
+                    "layer": "search",
+                });
+                set(state, found, cx).unwrap();
+                for bad in [
+                    serde_json::json!({ "start": 0, "end": 1 }),
+                    serde_json::json!({ "start": 0, "end": 1, "color": "nope" }),
+                    serde_json::json!({ "start": 0, "end": 1, "fontSize": 0 }),
+                ] {
+                    let args = serde_json::json!({ "revision": 0, "highlights": [bad] });
+                    assert!(set(state, args, cx).is_err());
+                }
+            })
+            .unwrap();
+        draw(window, cx);
+        window
+            .update(cx, |state, window, cx| {
+                let line = state.line_height;
+                assert_eq!(state.caret_at(2, window).unwrap().1, line * 2.0);
+                let body = state.caret_at(7, window).unwrap();
+                assert_eq!((body.0.y, body.1), (line * 2.0, line));
+                assert_eq!(state.content_height(), f32::from(line) * 4.0);
+                for offset in [0, 3, 5, 6, 8, 12, 15] {
+                    let point = state.point_for_index(offset, window).unwrap();
+                    let back = state.index_for_point(point + gpui::point(px(0.5), px(1.0)), window);
+                    assert_eq!(back, offset);
+                }
+                state.move_to(8, cx);
+                state.up(&Up, window, cx);
+                assert!(state.cursor_offset() < 5, "at {}", state.cursor_offset());
+                state.down(&Down, window, cx);
+                assert_eq!(state.content.line_of(state.cursor_offset()), 1);
+                // Clearing the matches leaves the title as it was.
+                let clear = serde_json::json!({ "revision": 0, "highlights": [], "layer": "search" });
+                state.call("setHighlights", clear, cx).unwrap();
+                assert_eq!(state.caret_at(2, window).unwrap().1, line * 2.0);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_position_set_before_the_first_paint_is_applied(cx: &mut gpui::TestAppContext) {
+        let scroll = Rc::new(EditorScroll::default());
+        scroll.target.set(Some(900.0));
+        let shared = scroll.clone();
+        let window = cx.add_window(|_, cx| {
+            // The long lines above wrap, so their estimates are too low.
+            let text = format!("{}\n", "wrap ".repeat(200)).repeat(50);
+            let mut state = TextEditorState::new(1, text, true, cx.focus_handle(), cx);
+            (state.min_rows, state.max_rows) = (10, 10);
+            state.scroll = shared;
+            state
+        });
+        draw(window, cx);
+        assert_eq!(scroll.top.get(), 900.0);
+        scroll.target.set(Some(1.0e9));
+        draw(window, cx);
+        window
+            .update(cx, |state, _, _| {
+                let height = f32::from(state.last_bounds.unwrap().size.height);
+                assert_eq!(state.scroll_top, state.content_height() - height);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_scrollbar_drags_without_selecting(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, cx| {
+            let text = "line\n".repeat(100);
+            let mut state = TextEditorState::new(1, text, true, cx.focus_handle(), cx);
+            (state.min_rows, state.max_rows) = (10, 10);
+            state.selected_range = 0..0;
+            state
+        });
+        draw(window, cx);
+        window
+            .update(cx, |state, _, _| {
+                let bounds = state.last_bounds.unwrap();
+                let at = |y: f32| point(bounds.right() - px(4.0), bounds.top() + px(y));
+                assert!(!state.press_scrollbar(point(bounds.left() + px(4.0), bounds.top())));
+                assert!(state.press_scrollbar(at(5.0)));
+                assert_eq!(state.scroll_top, 0.0);
+                state.drag_scrollbar(at(10_000.0));
+                let max = state.content_height() - f32::from(bounds.size.height);
+                assert!((state.scroll_top - max).abs() < 0.01);
+                assert_eq!(state.selected_range, 0..0);
+                state.rows = Counts::new(vec![ROW_UNITS]);
+                assert!(state.scroll_thumb().is_none());
+            })
+            .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn misspelled_words_are_marked_once_the_caret_leaves_them(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, cx| {
+            let mut state = TextEditorState::new(1, "a ".into(), true, cx.focus_handle(), cx);
+            state.spell_check = true;
+            state
+        });
+        let settle = |cx: &mut gpui::TestAppContext| {
+            draw(window, cx);
+            cx.executor().advance_clock(SPELLING_PAUSE * 2);
+            cx.run_until_parked();
+        };
+        let marked = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |state, _, _| {
+                    let all = 0..state.content.len();
+                    state.misspelled.overlapping(all).map(|span| span.range).collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        window
+            .update(cx, |state, _, cx| state.edit_range(2..2, "recieve", EditKind::Insert, cx))
+            .unwrap();
+        settle(cx);
+        assert!(marked(cx).is_empty());
+        window
+            .update(cx, |state, _, cx| state.edit_range(9..9, " ", EditKind::Insert, cx))
+            .unwrap();
+        settle(cx);
+        assert_eq!(marked(cx), [2..9]);
+        window
+            .update(cx, |state, _, cx| {
+                let found = state.call("getSpelling", serde_json::json!({ "offset": 4 }), cx).unwrap();
+                assert_eq!((&found["start"], &found["end"]), (&2.into(), &9.into()));
+                assert!(found["suggestions"].as_array().unwrap().contains(&"receive".into()));
+                let none = state.call("getSpelling", serde_json::json!({ "offset": 0 }), cx).unwrap();
+                assert!(none.is_null());
             })
             .unwrap();
     }
@@ -2867,7 +3828,7 @@ mod tests {
                 // Taffy measuring at another width keeps the rows measured
                 // at the drawn width.
                 let wrapped = state.rows.get(middle + 1);
-                assert!(wrapped > 1);
+                assert!(wrapped > ROW_UNITS);
                 let text_style = window.text_style();
                 state.layout_text(px(120.0), &text_style, ROWS, window);
                 assert!(state.shape == Some(style));

@@ -5,12 +5,62 @@
 
 use std::ops::Range;
 
-use crate::syntax::HighlightSpan;
+use gpui::Hsla;
+
+use crate::syntax::HighlightKind;
 
 use super::revision::{rebase_offset, Bias, Change};
 
 /// How many spans a chunk holds at most.
 const CHUNK: usize = 256;
+
+/// How a highlight draws its text. What it leaves out stays as the layers
+/// below it, or the editor's own style, have it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SpanStyle {
+    /// The theme colour of `token`; `color` wins over it.
+    pub token: Option<HighlightKind>,
+    pub color: Option<Hsla>,
+    pub background: Option<Hsla>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+    /// In pixels. A line is laid out in one size: its largest.
+    pub font_size: Option<f32>,
+    /// Set by the spell checker only: a wavy underline.
+    pub misspelled: bool,
+}
+
+impl SpanStyle {
+    /// This style with what `above` sets put over it.
+    pub fn under(self, above: Self) -> Self {
+        // A token or a colour above replaces both below.
+        let (token, color) = if above.token.is_some() || above.color.is_some() {
+            (above.token, above.color)
+        } else {
+            (self.token, self.color)
+        };
+        Self {
+            token,
+            color,
+            background: above.background.or(self.background),
+            bold: above.bold.or(self.bold),
+            italic: above.italic.or(self.italic),
+            underline: above.underline.or(self.underline),
+            strikethrough: above.strikethrough.or(self.strikethrough),
+            font_size: above.font_size.or(self.font_size),
+            misspelled: above.misspelled || self.misspelled,
+        }
+    }
+}
+
+/// A style over a byte range of the text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HighlightSpan {
+    pub range: Range<usize>,
+    pub style: SpanStyle,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Highlights {
@@ -36,7 +86,7 @@ impl Chunk {
     fn absolute(&self) -> impl Iterator<Item = HighlightSpan> + '_ {
         self.spans.iter().map(|span| HighlightSpan {
             range: self.base + span.range.start..self.base + span.range.end,
-            kind: span.kind,
+            style: span.style,
         })
     }
 }
@@ -53,7 +103,7 @@ fn chunked(spans: Vec<HighlightSpan>) -> Vec<Chunk> {
                     .iter()
                     .map(|span| HighlightSpan {
                         range: span.range.start - base..span.range.end - base,
-                        kind: span.kind,
+                        style: span.style,
                     })
                     .collect(),
             }
@@ -91,7 +141,7 @@ impl Highlights {
                     range: rebase_highlight(span.range, |offset, bias| {
                         rebase_offset(offset, change, bias)
                     }),
-                    kind: span.kind,
+                    style: span.style,
                 })
                 .filter(|span| !span.range.is_empty())
                 .collect();
@@ -125,13 +175,13 @@ impl Highlights {
                 if span.range.start < range.start {
                     before.push(HighlightSpan {
                         range: span.range.start..range.start,
-                        kind: span.kind,
+                        style: span.style,
                     });
                 }
                 if range.end < span.range.end {
                     after.push(HighlightSpan {
                         range: range.end..span.range.end,
-                        kind: span.kind,
+                        style: span.style,
                     });
                 }
             }
@@ -174,10 +224,10 @@ impl Highlights {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::HighlightKind;
 
     fn span(range: Range<usize>, kind: HighlightKind) -> HighlightSpan {
-        HighlightSpan { range, kind }
+        let style = SpanStyle { token: Some(kind), ..Default::default() };
+        HighlightSpan { range, style }
     }
 
     fn keyword(range: Range<usize>) -> HighlightSpan {
@@ -194,6 +244,24 @@ mod tests {
             old_len,
             new_len,
         }
+    }
+
+    #[test]
+    fn a_layer_above_replaces_only_what_it_sets() {
+        let below = SpanStyle {
+            token: Some(HighlightKind::Keyword),
+            bold: Some(true),
+            ..Default::default()
+        };
+        let search = SpanStyle {
+            background: Some(gpui::red()),
+            ..Default::default()
+        };
+        let merged = below.under(search);
+        assert_eq!(merged, SpanStyle { background: Some(gpui::red()), ..below });
+        let colored = below.under(SpanStyle { color: Some(gpui::red()), ..Default::default() });
+        assert_eq!((colored.token, colored.color), (None, Some(gpui::red())));
+        assert_eq!(colored.bold, Some(true));
     }
 
     #[test]
@@ -250,7 +318,7 @@ mod tests {
                 if !piece.is_empty() {
                     kept.push(HighlightSpan {
                         range: piece,
-                        kind: span.kind,
+                        style: span.style,
                     });
                 }
             }
