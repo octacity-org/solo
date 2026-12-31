@@ -23,8 +23,8 @@ TypeScript / TSX
   `apply_styles`), text selection registry, Tree-sitter syntax
   highlighting (opt-in `syntax-*` features, enabled by `test-support`;
   release builds ship without grammars), markdown/diff rendering, native input editors, motion,
-  automation host + GPU-backed test renderer (macOS, Linux), and the frame
-  clock.
+  automation host + GPU-backed test renderer (macOS, Linux, Windows), and
+  the frame clock.
 - **`packages/solid`** (`@solo/solid`): Solid custom renderer. `src/runtime.ts`
   is the `moduleName` target for `@solidjs/babel-plugin`
   (`generate: "universal"`);
@@ -138,8 +138,8 @@ resolves.
   WM close button goes through `PlatformWindow::on_should_close`, and a
   guarded window stays open.
 - `TestSoloRenderer` mirrors this with windows in `VisualTestState::secondary`
-  (offscreen on macOS, headless on Linux); `createSolidNativeTestRoot`
-  registers it as the `openWindow` host through `setWindowHost`.
+  (offscreen on macOS, headless on Linux and Windows);
+  `createSolidNativeTestRoot` registers it as the `openWindow` host through `setWindowHost`.
 - A `menuBar` app sets `QuitMode::Explicit`, so closing every window leaves
   the process and Solid state alive and `showWindow`/`reopen_main_window`
   paints the retained tree into a new window. macOS hosts the status item in
@@ -237,7 +237,8 @@ token rather than being swallowed by the `UiCommand` channel.
 - Headless everywhere: `MockNativeRenderer` records each mutation op —
   assert protocol traffic directly (`lifecycle.test.tsx`).
 - GPU-backed: `createSolidNativeTestRoot()` from `@solo/solid/testing` — Metal
-  on macOS, wgpu (Vulkan) on Linux. Gate with `hasNativeTestRenderer`.
+  on macOS, wgpu (Vulkan/OpenGL) on Linux and Windows. Gate with
+  `hasNativeTestRenderer`.
 - Layout ground-truth: `packages/native/tests/layout_probe.rs` draws the
   real builder chain headlessly and asserts ScrollHandle geometry.
 - Run: `bun run test` inside packages/solid;
@@ -333,10 +334,10 @@ editing `workflow.py`, run `omniship generate` and commit the results
 together; CI fails (`omniship generate --check`) when they are stale.
 
 - `build.yml` (CI) runs on pull requests and pushes to main: Check (Linux and
-  macOS test suites, the `examples/tasks` automation suite on Windows, the
-  `Cargo.lock` check), then Build: for all six targets, the lean
+  macOS test suites; on Windows the `@solo/solid` and `examples/tasks` suites
+  and selected Rust tests; the `Cargo.lock` check), then Build: for all six targets, the lean
   `build:release` binding and the automation-enabled `build:release:full`
-  one (`solo-native-automation.<target>.node`), for macOS and Linux the
+  one (`solo-native-automation.<target>.node`), the
   `test-support` one (`solo-native-testing.<target>.node`), the macOS
   `solo-context-menu` helpers, and `bun pm pack` tarballs of `@solo/solid`
   and `@solo/native` (the loader, no binaries).
