@@ -869,7 +869,10 @@ export declare function getScreens(): Array<Screen>
 /** `"nominal"`, `"fair"`, `"serious"` or `"critical"` (macOS). */
 export declare function getThermalState(): string
 
-/** Hide the application, as its Hide menu command does (macOS). */
+/**
+ * Hide the application: `NSApplication.hide` on macOS, or hiding every open
+ * Solo window (`SW_HIDE`) on Windows (restored when the app is shown again).
+ */
 export declare function hideApplication(): void
 
 /** Hide every other application, as Hide Others does (macOS). */
@@ -1007,9 +1010,10 @@ export interface ScreenRect {
 }
 
 /**
- * Replace the app-defined items of the Dock icon's menu (macOS). `items_json`
- * is a JSON array of menu-bar items: `{type:"action",token,label,enabled,
- * checked}`, `{type:"separator"}` or `{type:"status",label}`.
+ * Replace the app-defined items of the Dock icon's menu (macOS) or taskbar
+ * Jump List (Windows). `items_json` is a JSON array of menu-bar items:
+ * `{type:"action",token,label,enabled,checked}`, `{type:"separator"}` or
+ * `{type:"status",label}`.
  */
 export declare function setDockMenu(itemsJson: string): void
 
