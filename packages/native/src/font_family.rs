@@ -1,11 +1,12 @@
 //! CSS generic font families as concrete family names.
 //!
-//! GPUI's Linux text system loads only faces whose family name equals the
-//! requested name, so `fontFamily: "monospace"` loads nothing and the text
-//! falls back to GPUI's own font stack. On Linux, Solo asks fontconfig,
-//! which is what the user's desktop configures, as `fc-match` does, and
-//! falls back to the theme's defaults. Other platforms get the name
-//! unchanged.
+//! GPUI's `CosmicTextSystem` (used on Linux and in the headless test renderer)
+//! loads only faces whose family name equals the requested name, so
+//! `fontFamily: "monospace"` loads nothing and the text falls back to GPUI's
+//! default font stack. On Linux, Solo asks fontconfig (as `fc-match` does) and
+//! falls back to the theme's defaults. On Windows, Solo maps CSS generic names
+//! onto standard Windows families (`Consolas`, `Segoe UI`, `Georgia`). macOS
+//! gets the name unchanged.
 
 use gpui::SharedString;
 
@@ -15,7 +16,22 @@ pub(crate) fn resolve(family: &str) -> SharedString {
     if let Some(resolved) = linux::generic(family) {
         return resolved;
     }
+    #[cfg(target_os = "windows")]
+    if let Some(resolved) = windows_generic(family) {
+        return resolved;
+    }
     SharedString::from(family.to_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_generic(family: &str) -> Option<SharedString> {
+    let resolved = match family {
+        "monospace" => crate::theme::system_mono(),
+        "sans-serif" | "system-ui" => crate::theme::system_sans(),
+        "serif" => "Georgia",
+        _ => return None,
+    };
+    Some(SharedString::from(resolved))
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

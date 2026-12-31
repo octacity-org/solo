@@ -3,18 +3,24 @@
 Pull requests and pushes to main run the CI workflow (build.yml), which runs
 Check and then Build. A pushed v* tag runs the Release workflow (ship.yml):
 Check, Build, then a GitHub release carrying, for every target, the lean
-native binding and an automation-enabled one, the test-renderer binding for
-macOS and Linux, the macOS menu helpers, and tarballs of @solo/solid and
-@solo/native's loader.
+native binding, an automation-enabled one, and the test-renderer binding, plus
+the macOS menu helpers, and tarballs of @solo/solid and @solo/native's loader.
 
 Run `omniship generate` after editing this file and commit the regenerated
 files with it.
 """
 
+import hashlib
+import os
 import platform as platform_module
 import re
 import shutil
 import subprocess
+import tempfile
+import urllib.request
+import zipfile
+from contextlib import contextmanager
+from pathlib import Path
 
 from omniship import Pipeline, Platform
 from omniship.plugins.bun import BunToolchain
@@ -100,6 +106,96 @@ LAVAPIPE = {
     "VK_DRIVER_FILES": "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
     "LIBGL_ALWAYS_SOFTWARE": "1",
 }
+# GPUI's wgpu headless renderer only enables Vulkan and OpenGL backends
+# (not DX12/WARP), and Windows CI runners ship without a Vulkan loader or
+# driver. Fetch pinned, checksum-verified copies of the Khronos Vulkan
+# loader (LunarG VulkanRT) and Mesa's software Vulkan driver (lavapipe).
+WINDOWS_VULKAN_RT = (
+    "https://sdk.lunarg.com/sdk/download/1.4.341.0/windows/VulkanRT-X64-1.4.341.0-Components.zip",
+    "20571dcc8292b80a47d68bbbfa4094d87044041f50f4e2e1f326a01e3732b226",
+)
+WINDOWS_MESA_LAVAPIPE = (
+    "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z",
+    "13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c",
+)
+
+
+def download_verified(ctx, url, expected_sha256, destination):
+    """Download `url` to `destination` and verify its SHA-256 checksum."""
+    ctx.log.output(f"downloading {url}")
+    request = urllib.request.Request(url, headers={"User-Agent": "solo-ci"})
+    with urllib.request.urlopen(request) as response, open(destination, "wb") as out:
+        shutil.copyfileobj(response, out)
+    actual = hashlib.sha256(destination.read_bytes()).hexdigest().lower()
+    if actual != expected_sha256:
+        ctx.fail(
+            f"SHA-256 mismatch for {url}: expected {expected_sha256}, got {actual}"
+        )
+
+
+@contextmanager
+def windows_lavapipe(ctx):
+    """Download and verify VulkanRT (`vulkan-1.dll`) and Mesa lavapipe for
+    Windows CI, yielding the env overrides for running `@solo/solid` tests.
+
+    The Khronos Vulkan loader ignores `VK_DRIVER_FILES` when running elevated
+    (which GitHub's Windows runners do), so in CI we register `lvp_icd.x86_64.json`
+    under `HKLM\\SOFTWARE\\Khronos\\Vulkan\\Drivers` and remove it on exit.
+    """
+    root = Path(tempfile.mkdtemp(prefix="solo-win-lavapipe-"))
+    runtime_dir = root / "x64"
+    runtime_dir.mkdir()
+
+    rt_zip = root / "vulkan-rt.zip"
+    download_verified(ctx, *WINDOWS_VULKAN_RT, rt_zip)
+    with zipfile.ZipFile(rt_zip) as archive:
+        loader_member = "VulkanRT-X64-1.4.341.0-Components/x64/vulkan-1.dll"
+        (runtime_dir / "vulkan-1.dll").write_bytes(archive.read(loader_member))
+
+    mesa_archive = root / "mesa-release-msvc.7z"
+    download_verified(ctx, *WINDOWS_MESA_LAVAPIPE, mesa_archive)
+    run(
+        ctx,
+        "tar", "-xf", str(mesa_archive), "-C", str(root),
+        "x64/lvp_icd.x86_64.json", "x64/vulkan_lvp.dll",
+    )  # fmt: skip
+
+    icd = runtime_dir / "lvp_icd.x86_64.json"
+    if not icd.is_file() or not (runtime_dir / "vulkan_lvp.dll").is_file():
+        ctx.fail(f"lavapipe extraction incomplete in {runtime_dir}")
+
+    current_path = ctx.env.get("PATH", "")
+    env = {
+        "PATH": f"{runtime_dir}{os.pathsep}{current_path}" if current_path else str(runtime_dir),
+    }
+
+    in_ci = bool(ctx.env.get("CI") or ctx.env.get("GITHUB_ACTIONS"))
+    drivers_key = r"SOFTWARE\Khronos\Vulkan\Drivers"
+    registered = False
+    if in_ci:
+        import winreg
+
+        with winreg.CreateKeyEx(
+            winreg.HKEY_LOCAL_MACHINE, drivers_key, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            winreg.SetValueEx(key, str(icd), 0, winreg.REG_DWORD, 0)
+        registered = True
+    else:
+        env["VK_DRIVER_FILES"] = str(icd)
+
+    try:
+        yield env
+    finally:
+        if registered:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, drivers_key, 0, winreg.KEY_SET_VALUE
+            ) as key:
+                try:
+                    winreg.DeleteValue(key, str(icd))
+                except FileNotFoundError:
+                    pass
 
 
 # Require a built binding directly. napi's loader hides a failed load in a
@@ -231,22 +327,31 @@ def check(stage):
         ),
     )
     def windows_test(ctx):
-        # Windows has no GPU test renderer, so only the tasks suite runs: it
-        # drives a live app, which needs the automation feature.
         run(ctx, "bun", "install")
+        # The tasks suite drives a live app, which needs the automation
+        # feature that release bindings leave out.
         run(ctx, "bun", "run", "build:release:full", cwd=NATIVE)
         restore_generated_bindings(ctx)
-        # The single-instance named pipe is Windows-only code, and the saved
-        # appearance is UI-thread code that macOS does not compile. The lib tests
-        # need test-support (gpui test contexts, syntax grammars), as on macOS.
+        # The single-instance named pipe and Windows application-control tests
+        # are Windows-only code, and the saved appearance is UI-thread code
+        # that macOS does not compile. The lib tests need test-support (gpui
+        # test contexts, syntax grammars), as on macOS.
         run(
             ctx, "cargo", "nextest", "run", "--locked", "--features", "test-support",
-            "--lib", "open_urls::", "appearance_changes_", cwd=NATIVE,
+            "--lib", "open_urls::", "appearance_changes_", "application::tests::", cwd=NATIVE,
         )  # fmt: skip
         load_binding(ctx, "solo-native.win32-x64-msvc.node")
         run(ctx, "bun", "run", "build", cwd="packages/solid")
         run(ctx, "bun", "run", "build:automation", cwd="examples/tasks")
         run(ctx, "bun", "run", "test", cwd="examples/tasks")
+
+        # The Solid native suites mount GPUI's headless TestPlatform windows
+        # with wgpu (Vulkan/OpenGL; Mesa lavapipe on CI), which need the
+        # test-support binding and a Vulkan loader + software driver.
+        run(ctx, "bun", "run", "build:debug", cwd=NATIVE)
+        restore_generated_bindings(ctx)
+        with windows_lavapipe(ctx) as lavapipe_env:
+            run(ctx, "bun", "run", "test", cwd="packages/solid", env=lavapipe_env)
 
     @stage.task(
         requires=[BUN],
@@ -335,13 +440,11 @@ def build(stage):
         built = [binding]
         linux = platform in (Platform.LINUX_X86_64, Platform.LINUX_ARM64)
         # Every build writes `binding`, so the lean one is built last and the
-        # others are renamed. @solo/solid/testing needs the test renderer,
-        # which Windows does not have.
-        if darwin or linux:
-            testing = f"solo-native-testing.{suffix}.node"
-            run(ctx, "bun", "run", "build", "--target", target, cwd=NATIVE)
-            shutil.move(ctx.workspace / NATIVE / binding, ctx.workspace / NATIVE / testing)
-            built.append(testing)
+        # others are renamed. @solo/solid/testing needs the test renderer.
+        testing = f"solo-native-testing.{suffix}.node"
+        run(ctx, "bun", "run", "build", "--target", target, cwd=NATIVE)
+        shutil.move(ctx.workspace / NATIVE / binding, ctx.workspace / NATIVE / testing)
+        built.append(testing)
         # Apps tested through automation (solidUniversal({ automation: true }))
         # need the automation feature.
         automation = f"solo-native-automation.{suffix}.node"

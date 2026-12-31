@@ -100,8 +100,11 @@ automation server that `solidUniversal({ automation: true })` and
 `@solo/solid/automation` tests drive; rename it to `solo-native.*.node` when
 you copy it. From 0.7.0, macOS and Linux also have
 `solo-native-testing.*.node`, with the test renderer that
-`@solo/solid/testing` needs. Use it the same way, for tests only: it is larger
-and must not ship in an app. On macOS, an app with context menus also needs
+`@solo/solid/testing` needs; Windows `solo-native-testing.*.node` bindings
+ship in releases after 0.7.0. Use it the same way, for tests only: it is
+larger and must not ship in an app. On Windows, the test renderer uses wgpu's
+Vulkan/OpenGL backends and requires a Vulkan or OpenGL driver (such as a GPU
+driver or Mesa lavapipe). On macOS, an app with context menus also needs
 `solo-context-menu.darwin-<arch>` from the release in the same directory.
 
 Tests of an installed Solo also need Vitest to process Solo and Solid itself.
@@ -591,10 +594,12 @@ cd packages/native && cargo test --features test-support --lib --test layout_pro
 
 - `MockNativeRenderer` records every mutation, so tests can assert protocol
   traffic on any platform.
-- On macOS and Linux, `createSolidNativeTestRoot()` from `@solo/solid/testing`
-  drives a GPU-backed test renderer (Metal on macOS, wgpu/Vulkan on Linux):
-  real frames, hit testing, selection and screenshots. A few native tests are
-  skipped on Linux where GPUI's test platform cannot drive the behavior yet;
+- On macOS, Linux and Windows, `createSolidNativeTestRoot()` from
+  `@solo/solid/testing` drives a GPU-backed test renderer (Metal on macOS,
+  wgpu Vulkan/OpenGL on Linux and Windows; Windows requires a Vulkan or OpenGL
+  driver, or Mesa lavapipe in headless CI): real frames, hit testing, selection
+  and screenshots. A few native tests are skipped on Linux and Windows where
+  GPUI's headless test platform cannot drive the behavior yet;
   each skip names the reason.
 - Tests that open real, on-screen context menus are skipped unless
   `SOLO_INTERACTIVE_MENUS=1` is set. Run them on an idle machine, since a
@@ -606,11 +611,11 @@ cd packages/native && cargo test --features test-support --lib --test layout_pro
 |---|---|
 | macOS | Primary. Windows, input, desktop APIs, `<webview>`, live automation and the GPU test renderer. |
 | Linux (Wayland, X11) | Windows and physical input, multiple windows (Solo-drawn tabs, document markers, close requests, window state, screens), client-side decorations, in-window context menus and alerts, status-item menu-bar apps, portal file dialogs, desktop actions and clipboard, freedesktop Trash and recent documents, system appearance, deep links and single-instance launches, Secret Service credential storage, system notifications, `solo dev`, compiled production builds, live automation and the GPU test renderer. Platform limits are listed under [Current boundaries](#current-boundaries). |
-| Windows | Partial. A window with input and live automation, multiple windows (Solo-drawn tabs, document markers, close requests, window state, screens), Action Center notifications, Credential Manager storage, notification-area (tray) menu-bar apps, in-window context menus and alerts, file dialogs, file drop, application commands (as key bindings), system appearance, `<webview>` (WebView2), deep links and single-instance launches, app directories, desktop actions, clipboard, `beep` and `solo dev`. Missing APIs are listed under [Current boundaries](#current-boundaries). |
+| Windows | Partial. A window with input, live automation and the GPU test renderer, multiple windows (Solo-drawn tabs, document markers, close requests, window state, screens), Action Center notifications, Credential Manager storage, notification-area (tray) menu-bar apps, in-window context menus and alerts, file dialogs, file drop, application commands (as key bindings), system appearance, `<webview>` (WebView2), deep links and single-instance launches, app directories, desktop actions, clipboard, `beep` and `solo dev`. Missing APIs are listed under [Current boundaries](#current-boundaries). |
 
-Every platform builds in CI. The macOS and Linux test suites run in CI, and
-Windows runs the `examples/tasks` automation suite against a live app. The
-other Windows features above are not covered by a test.
+Every platform builds in CI. The macOS, Linux and Windows test suites run in CI,
+including the `examples/tasks` live automation suite and the `@solo/solid`
+GPU-backed native suites.
 
 ## Current boundaries
 
@@ -624,10 +629,11 @@ other Windows features above are not covered by a test.
   throw, and `onApplicationReopen` runs on a status-item click instead.
 - Linux platform limits: live automation screenshots need X11;
   `createThermalState` throws (GPUI has no Linux thermal feed).
-- Windows has no `addRecentDocument`, thermal state, `hideOtherApplications`/
-  `showAllApplications`, or GPU test renderer. Those APIs throw or reject.
-  `hideApplication` hides the app's own windows until shown again, and
-  `configureDockMenu` populates the taskbar Jump List.
+- Windows has no `addRecentDocument`, `createThermalState` (Windows exposes no
+  public user-mode API that maps onto the four thermal levels, and GPUI always
+  reports `Nominal`), or `hideOtherApplications`/`showAllApplications`. Those
+  APIs throw or reject. `hideApplication` hides the app's own windows until
+  shown again, and `configureDockMenu` populates the taskbar Jump List.
 - `<webview>` is WKWebView on macOS, a WebKitGTK child window on Linux/X11
   and WebView2 on Windows. Embedding another toolkit's surface is impossible
   on Wayland, so Linux on Wayland shows a clear error instead. Windows
