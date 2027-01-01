@@ -1,6 +1,7 @@
 import { homedir, tmpdir } from "node:os"
 import path, { isAbsolute } from "node:path"
 import * as native from "@solo/native"
+import type { UpdateConfig } from "./update-feed.js"
 
 /** Replaced at build time by `@solo/solid/vite` (see `appInfoDefine`). */
 declare const __SOLO_APP_INFO__: InjectedAppInfo | undefined
@@ -11,6 +12,8 @@ interface InjectedAppInfo {
   identifier: string | null
   /** The Vite project root: resources while running under bun or node. */
   root: string
+  /** `solo.update`, with the version `solo package` gives the app. */
+  update: (UpdateConfig & { version: string }) | null
 }
 
 /** The app's identity, read from its `package.json` when it was built. */
@@ -65,6 +68,11 @@ export function appInfo(): AppInfo {
     version: injected?.version ?? null,
     identifier: injected?.identifier ?? null,
   }
+}
+
+/** @internal Where updates come from, or null when package.json sets no `solo.update`. */
+export function appUpdateConfig(): InjectedAppInfo["update"] {
+  return injected?.update ?? null
 }
 
 /**

@@ -3,6 +3,7 @@
 /// Worker is replaced, keeping GPUI and the window alive; on Linux and Windows
 /// a child process runs the app and is replaced under the same supervisor.
 /// `solo package [root]`: build and package the app for macOS or Linux.
+/// `solo update-key <file>`: make the key that signs app updates.
 
 import { resolve } from "node:path"
 
@@ -10,6 +11,15 @@ const [command, root = "."] = process.argv.slice(2)
 if (command === "package") {
   const { packageApp } = await import("./package.js")
   packageApp(root)
+} else if (command === "update-key") {
+  const file = process.argv[3]
+  if (!file) {
+    console.error("Usage: solo update-key <file>")
+    process.exit(1)
+  }
+  const { createUpdateKey } = await import("./update-sign.js")
+  console.log(`solo.update.publicKey: ${createUpdateKey(file)}`)
+  console.log(`Keep ${resolve(file)} private and backed up.`)
 } else if (command === "dev") {
   if (process.platform === "darwin") {
     const { enableAppReload, enableWorkerMainThread, runMainLoop } = await import("@solo/native")
@@ -34,6 +44,6 @@ if (command === "package") {
     process.exit(1)
   }
 } else {
-  console.error("Usage: solo <dev|package> [root]")
+  console.error("Usage: solo <dev|package> [root] | solo update-key <file>")
   process.exit(1)
 }

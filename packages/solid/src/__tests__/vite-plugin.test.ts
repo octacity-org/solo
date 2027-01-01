@@ -121,7 +121,7 @@ describe("solidUniversal app info", () => {
     const root = project({ name: "tasks", version: "1.2.3", solo: { identifier: "dev.solo.tasks" } })
     try {
       for (const env of [{ command: "build", mode: "production" }, { command: "serve", mode: "test" }])
-        expect(injected(root, env)).toEqual({ name: "tasks", version: "1.2.3", identifier: "dev.solo.tasks", root })
+        expect(injected(root, env)).toEqual({ name: "tasks", version: "1.2.3", identifier: "dev.solo.tasks", root, update: null })
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -131,10 +131,23 @@ describe("solidUniversal app info", () => {
     for (const manifest of [undefined, { name: "tasks" }]) {
       const root = project(manifest)
       try {
-        expect(injected(root)).toEqual({ name: manifest ? "tasks" : null, version: null, identifier: null, root })
+        expect(injected(root)).toEqual({ name: manifest ? "tasks" : null, version: null, identifier: null, root, update: null })
       } finally {
         rmSync(root, { recursive: true, force: true })
       }
+    }
+  })
+
+  it("injects where updates come from, with the version solo package uses", () => {
+    const update = { url: "https://example.com/tasks", publicKey: `${"A".repeat(43)}=` }
+    const root = project({ name: "tasks", version: "1.0.0", solo: { identifier: "dev.solo.tasks", version: "2.0.0", update } })
+    const anonymous = project({ name: "tasks", version: "1.0.0", solo: { update } })
+    try {
+      expect(injected(root).update).toEqual({ url: "https://example.com/tasks/", publicKey: update.publicKey, version: "2.0.0" })
+      expect(() => injected(anonymous)).toThrow("solo.update needs solo.identifier")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+      rmSync(anonymous, { recursive: true, force: true })
     }
   })
 

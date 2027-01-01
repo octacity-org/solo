@@ -4,6 +4,8 @@ export { openWindow, render } from "./root.js"
 export type { AppWindow, CloseRequestHandler, OpenWindowOptions, Root, QuitRequestHandler, RenderOptions, WindowBackground } from "./root.js"
 export type { WindowPlacement } from "@solo/native"
 export { registerApplicationCommand } from "./commands.js"
+export { registerGlobalShortcut } from "./global-shortcuts.js"
+export type { GlobalShortcutOptions } from "./global-shortcuts.js"
 export { configureMenuBar } from "./menu-bar.js"
 export type { MenuBarConfiguration, MenuBarItem } from "./menu-bar.js"
 export { addRecentDocument, configureDockMenu, onApplicationReopen } from "./dock.js"
@@ -49,6 +51,8 @@ export {
   showAllApplications,
 } from "./application.js"
 export type { KeyboardLayout, ThermalState } from "./application.js"
+export { checkForUpdates, downloadUpdate, installUpdate, onUpdateAvailable } from "./updates.js"
+export type { AppUpdate, DownloadedUpdate, DownloadUpdateOptions } from "./updates.js"
 export { onOpenUrls, registerUrlScheme } from "./open-urls.js"
 export { dismissNotification, onNotificationResponse, showNotification } from "./notifications.js"
 export type {

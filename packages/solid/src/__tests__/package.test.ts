@@ -63,6 +63,7 @@ describe("readPackageConfig", () => {
       },
       urlSchemes: ["solo-tasks", "tasks-open"],
       categories: ["Office", "Utility"],
+      update: null,
     })
   })
 

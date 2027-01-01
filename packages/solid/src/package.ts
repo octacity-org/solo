@@ -7,6 +7,8 @@
 ///   notarytool credentials are present; otherwise signs ad hoc.
 /// - Linux: compiles the single-file executable with a freedesktop `.desktop`
 ///   entry and optional icon into `<slug>-<version>-linux-<arch>.tar.gz`.
+/// - Both: with `solo.update` set and the private key in `SOLO_UPDATE_KEY`,
+///   also writes the signed update feed; see docs/updates.md.
 
 import { execFileSync } from "node:child_process"
 import {
@@ -22,6 +24,10 @@ import {
 } from "node:fs"
 import { createRequire } from "node:module"
 import { basename, dirname, extname, join, resolve } from "node:path"
+import type { KeyObject } from "node:crypto"
+import { parseUpdateConfig, requireUpdateVersion } from "./update-feed.js"
+import type { UpdateConfig } from "./update-feed.js"
+import { readUpdateKey, writeUpdateFeed } from "./update-sign.js"
 
 // Reverse-DNS identifier, matching `vite.ts` and `app.ts`.
 const IDENTIFIER = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/
@@ -43,6 +49,8 @@ export interface PackageConfig {
   icon: PackageIcons
   urlSchemes: string[]
   categories: string[]
+  /** `notes` is the text itself. */
+  update: (UpdateConfig & { notes: string | null }) | null
 }
 
 /**
@@ -101,6 +109,7 @@ interface PackageManifest {
     icon?: unknown
     urlSchemes?: unknown
     categories?: unknown
+    update?: { notes?: unknown } | null
   }
 }
 
@@ -234,6 +243,17 @@ export function readPackageConfig(rootDir: string): PackageConfig {
     categories = solo.categories.map((c) => c.trim())
   }
 
+  const updateConfig = parseUpdateConfig(solo.update, manifestPath)
+  let update: PackageConfig["update"] = null
+  if (updateConfig) {
+    requireUpdateVersion(version, manifestPath)
+    const notes = solo.update?.notes
+    if (notes !== undefined && (typeof notes !== "string" || !existsSync(resolve(root, notes)))) {
+      throw new Error(`${manifestPath}: solo.update.notes must be the path of a text file, got ${JSON.stringify(notes)}`)
+    }
+    update = { ...updateConfig, notes: notes === undefined ? null : readFileSync(resolve(root, notes), "utf8") }
+  }
+
   return {
     root,
     name: rawName,
@@ -244,6 +264,7 @@ export function readPackageConfig(rootDir: string): PackageConfig {
     icon,
     urlSchemes,
     categories,
+    update,
   }
 }
 
@@ -368,6 +389,7 @@ function packageMacos(
   symlink: (target: string, path: string) => void,
   log: (message: string) => void,
   helperOverride: string | null | undefined,
+  updateKey: KeyObject | null,
 ): PackageResult {
   const dist = join(config.root, "dist")
   const bundle = join(dist, `${config.name}.app`)
@@ -482,7 +504,15 @@ function packageMacos(
   }
   log(`[package] ${dmg} (${formatSizeMb(dmg)})`)
 
-  return { platform: "darwin", artifacts: [bundle, dmg] }
+  const artifacts = [bundle, dmg]
+  if (updateKey) {
+    const archive = join(dist, `${config.slug}-${config.version}-darwin-${arch}.tar.gz`)
+    log(`[package] tar -czf ${archive}`)
+    // Without AppleDouble `._` files, which would break the signature.
+    exec("/usr/bin/tar", ["--no-mac-metadata", "-czf", archive, "-C", dist, basename(bundle)], config.root)
+    artifacts.push(archive, writeUpdate(config, "darwin", arch, archive, basename(bundle), updateKey, log))
+  }
+  return { platform: "darwin", artifacts }
 }
 
 function packageLinux(
@@ -490,6 +520,7 @@ function packageLinux(
   arch: string,
   exec: (command: string, args: string[], cwd: string) => void,
   log: (message: string) => void,
+  updateKey: KeyObject | null,
 ): PackageResult {
   const dist = join(config.root, "dist")
   const folderName = `${config.slug}-${config.version}-linux-${arch}`
@@ -546,7 +577,28 @@ function packageLinux(
   }
 
   log(`[package] ${archive} (${formatSizeMb(archive)})`)
-  return { platform: "linux", artifacts: [archive] }
+  const artifacts = [archive]
+  if (updateKey) {
+    const entry = `${folderName}/bin/${config.slug}`
+    artifacts.push(writeUpdate(config, "linux", arch, archive, entry, updateKey, log))
+  }
+  return { platform: "linux", artifacts }
+}
+
+function writeUpdate(
+  config: PackageConfig,
+  platform: PackageResult["platform"],
+  arch: string,
+  archive: string,
+  entry: string,
+  key: KeyObject,
+  log: (message: string) => void,
+): string {
+  const { identifier, version } = config
+  const notes = config.update?.notes ?? null
+  const feed = writeUpdateFeed(archive, { identifier, platform, arch, version, notes, entry }, key)
+  log(`[package] ${feed} (upload after ${basename(archive)})`)
+  return feed
 }
 
 /** Build and package the Solo app in `rootDir` for the current (or overridden) OS. */
@@ -563,12 +615,17 @@ export function packageApp(rootDir = ".", options: PackageAppOptions = {}): Pack
   const log = options.log ?? ((message) => console.log(message))
 
   const config = readPackageConfig(rootDir)
+  let updateKey: KeyObject | null = null
+  if (config.update) {
+    if (env.SOLO_UPDATE_KEY) updateKey = readUpdateKey(env.SOLO_UPDATE_KEY, config.update.publicKey)
+    else log("[package] SOLO_UPDATE_KEY is not set: no update is written")
+  }
 
   if (platform === "darwin") {
-    return packageMacos(config, arch, env, exec, symlink, log, options.contextMenuHelper)
+    return packageMacos(config, arch, env, exec, symlink, log, options.contextMenuHelper, updateKey)
   }
   if (platform === "linux") {
-    return packageLinux(config, arch, exec, log)
+    return packageLinux(config, arch, exec, log, updateKey)
   }
   throw new Error(`solo package supports macOS and Linux (current platform: ${platform})`)
 }

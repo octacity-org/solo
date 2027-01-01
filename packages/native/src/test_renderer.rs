@@ -956,6 +956,13 @@ impl TestSoloRenderer {
         })
     }
 
+    /// Validates the shortcuts without taking keys from the machine running
+    /// the tests.
+    #[napi]
+    pub fn set_global_shortcuts(&self, json: String) -> Result<()> {
+        crate::global_shortcuts::parse(&json).map(drop)
+    }
+
     #[napi]
     pub fn set_menu_bar(&self, _json: Option<String>) -> Result<()> {
         Err(Error::from_reason(

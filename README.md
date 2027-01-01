@@ -472,6 +472,7 @@ coverage is listed under [Platform status](#platform-status).
 | App-drawn titlebars that drag and double-click like the system one | `windowDragRegion`, `appOwnsTitlebarDrag` | [multiple-windows.md](docs/multiple-windows.md#custom-titlebars) |
 | Context menus | `createContextMenu()` | [context-menus.md](docs/context-menus.md) |
 | Application commands | `registerApplicationCommand()` | [application-commands.md](docs/application-commands.md) |
+| Shortcuts that work while another app is active (macOS, Linux) | `registerGlobalShortcut()` | [global-shortcuts.md](docs/global-shortcuts.md) |
 | Menu-bar apps that outlive their windows | `render(..., { menuBar })`, `configureMenuBar()` | [menu-bar-apps.md](docs/menu-bar-apps.md) |
 | Reopen on the app-icon click | `onApplicationReopen()` | [menu-bar-apps.md](docs/menu-bar-apps.md#getting-the-window-back) |
 | Alerts | `showAlert()` | [alerts.md](docs/alerts.md) |
@@ -484,6 +485,7 @@ coverage is listed under [Platform status](#platform-status).
 | URLs, clipboard, Finder, Trash | `openExternalUrl()`, `readClipboardText()`, `writeClipboardText()`, `openPath()`, `revealPath()`, `moveToTrash()` | [desktop-actions.md](docs/desktop-actions.md) |
 | Light and dark mode | `createSystemAppearance()` | [system-appearance.md](docs/system-appearance.md) |
 | Hide, restart, alert sound, thermal state, keyboard layout, scroll-bar preference | `hideApplication()`, `restartApplication()`, `beep()`, `createThermalState()`, `createKeyboardLayout()`, `shouldAutoHideScrollbars()` | [application.md](docs/application.md) |
+| Signed app updates (macOS, Linux) | `checkForUpdates()`, `onUpdateAvailable()`, `downloadUpdate()`, `installUpdate()` | [updates.md](docs/updates.md) |
 
 ## Development loop
 
@@ -540,6 +542,10 @@ solo package
   `APPLE_API_ISSUER`) to submit via `notarytool` and staple the `.dmg`.
 - **Linux:** compiles the executable with a freedesktop `.desktop` entry and
   optional `.png`/`.svg` icon into `dist/<slug>-<version>-linux-<arch>.tar.gz`.
+
+With `solo.update` configured and the signing key in `SOLO_UPDATE_KEY`, it also
+writes the signed files that installed apps update from; see
+[updates.md](docs/updates.md).
 
 To compile manually without `solo package`, build with Vite and list both
 outputs as Bun entrypoints (Bun embeds a Worker only when listed):

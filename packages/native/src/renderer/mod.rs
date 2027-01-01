@@ -1216,6 +1216,7 @@ fn reattach_macos_application(config: MacWindowConfig, cx: &mut gpui::App) -> Re
             .ok();
     }
     crate::application_commands::reset_application_commands(config.callback.clone(), cx)?;
+    crate::global_shortcuts::reset();
     QUIT_GUARDED.store(false, std::sync::atomic::Ordering::SeqCst);
     crate::dock::reset(cx);
     cx.set_quit_mode(quit_mode_for_options(&config.options));
@@ -3976,6 +3977,13 @@ impl SoloRenderer {
                 "Application commands are not supported on this operating system",
             ))
         }
+    }
+
+    /// Replace the system-wide shortcuts. A shortcut the system refuses is
+    /// reported later by an element-0 `globalShortcutError` event.
+    #[napi]
+    pub fn set_global_shortcuts(&self, json: String) -> Result<()> {
+        crate::global_shortcuts::replace(crate::global_shortcuts::parse(&json)?)
     }
 
     /// Replace the macOS status-item presentation, or restore the initial

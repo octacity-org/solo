@@ -5,6 +5,7 @@ import { createRequire } from "node:module"
 import { basename, dirname, extname, posix, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin, UserConfig } from "vite"
+import { parseUpdateConfig, requireUpdateVersion } from "./update-feed.js"
 
 // Solid's package exports select the server build under Node. Native Solo apps
 // need the reactive client builds even though Vite produces an SSR bundle.
@@ -56,6 +57,7 @@ const NATIVE_EXPORTS = [
   "addRecentDocument",
   "beep",
   "canDragFilesOut",
+  "checkUpdateTarget",
   "createDirectory",
   "deleteCredentials",
   "dismissNotification",
@@ -65,6 +67,7 @@ const NATIVE_EXPORTS = [
   "getThermalState",
   "hideApplication",
   "hideOtherApplications",
+  "installUpdate",
   "measureText",
   "moveToTrash",
   "openExternalUrl",
@@ -82,6 +85,7 @@ const NATIVE_EXPORTS = [
   "shouldAutoHideScrollbars",
   "showAllApplications",
   "showNotification",
+  "stageUpdate",
   "writeClipboardFiles",
   "writeClipboardImage",
   "writeClipboardText",
@@ -151,7 +155,16 @@ function appInfoDefine(root: string): Record<string, string> {
     )
   }
   const text = (value: unknown) => (typeof value === "string" ? value : null)
-  const info = { name: text(manifest.name), version: text(manifest.version), identifier: identifier ?? null, root }
+  const updateConfig = parseUpdateConfig(manifest.solo?.update, file)
+  let update = null
+  if (updateConfig) {
+    if (identifier === undefined) throw new Error(`${file}: solo.update needs solo.identifier`)
+    // The version `solo package` uses, or an updated app would find the same update again.
+    const version = text(manifest.solo.version)?.trim() || text(manifest.version)?.trim() || "0.0.0"
+    requireUpdateVersion(version, file)
+    update = { ...updateConfig, version }
+  }
+  const info = { name: text(manifest.name), version: text(manifest.version), identifier: identifier ?? null, root, update }
   return { __SOLO_APP_INFO__: JSON.stringify(info) }
 }
 
