@@ -190,7 +190,7 @@ All painted strings route through `crate::text` (`selectable_text` /
 
 Apps serve a Playwright-style protocol over stdio whenever stdin is not a
 TTY (`serveAutomationStdio`). Methods cover tree lookup (testId/text/type),
-click/mouse/keyboard/wheel injection, programmatic scrolling, bounds,
+click/mouse/keyboard/wheel/pinch injection, programmatic scrolling, bounds,
 screenshots, and clock control. The public client is
 `@solo/solid/automation`;
 see `examples/tasks/diagnose-scroll.mts`.

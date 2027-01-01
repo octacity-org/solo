@@ -50,6 +50,8 @@ export const EVENT_PROPS = [
   // Focus entered or left the element or any descendant
   ["onFocusIn", "focusIn"],
   ["onFocusOut", "focusOut"],
+  // Trackpad pinch gesture
+  ["onPinch", "pinch"],
   // Scroll events
   ["onScroll", "scroll"],
   ["onScrollChange", "scrollChange"],

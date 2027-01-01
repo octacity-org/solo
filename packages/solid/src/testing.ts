@@ -10,6 +10,7 @@
 import { createRequire } from "node:module"
 import type { EventPayload } from "@solo/native"
 import { flush as flushSolid } from "solid-js"
+import type { TouchPhase } from "./core/automation/protocol.js"
 import { clearEventHandlers, handleSoloEvent } from "./core/index.js"
 import type { WindowOptions, WindowPlacement } from "@solo/native"
 import { setWindowHost } from "./root.js"
@@ -35,6 +36,7 @@ interface NativeTestRendererApi {
     drop?: boolean,
     elementId?: number
   ): void
+  simulatePinch(x: number, y: number, scaleDelta: number, touchPhase?: TouchPhase, elementId?: number): void
   simulateScrollWheel(x: number, y: number, deltaX: number, deltaY: number, elementId?: number): void
   simulateFileDragOver(paths: string[], x: number, y: number, elementId?: number): void
   simulateFileDrop(paths: string[], x: number, y: number, elementId?: number): void
@@ -99,6 +101,8 @@ interface SolidNativeTestRendererApi extends NativeTestRendererApi {
     drop?: boolean,
     elementId?: number
   ): void
+  /** One pinch event; `scaleDelta` 0.1 is 10% larger, and the phase defaults to "moved". */
+  nativeSimulatePinch(x: number, y: number, scaleDelta: number, touchPhase?: TouchPhase, elementId?: number): void
   nativeSimulateScrollWheel(x: number, y: number, deltaX: number, deltaY: number, elementId?: number): void
   nativeSimulateFileDragOver(paths: string[], x: number, y: number, elementId?: number): void
   nativeSimulateFileDrop(paths: string[], x: number, y: number, elementId?: number): void
@@ -170,6 +174,8 @@ export interface SolidNativeTestRoot {
   /** Drop files from outside the app (Finder) at `(x, y)`. */
   nativeSimulateFileDrop(paths: string[], x: number, y: number, elementId?: number): void
   focusElement(elementId: number): void
+  /** One pinch event; `scaleDelta` 0.1 is 10% larger, and the phase defaults to "moved". */
+  nativeSimulatePinch(x: number, y: number, scaleDelta: number, touchPhase?: TouchPhase, elementId?: number): void
   nativeSimulateScrollWheel(x: number, y: number, deltaX: number, deltaY: number, elementId?: number): void
   scrollToItem(elementId: number, index: number): void
   scrollTo(elementId: number, x: number, y: number): void
@@ -383,6 +389,13 @@ export function createSolidNativeTestRoot(): SolidNativeTestRoot {
       native.flush()
     },
 
+    nativeSimulatePinch(x, y, scaleDelta, touchPhase, elementId) {
+      native.flush()
+      native.simulatePinch(x, y, scaleDelta, touchPhase, elementId)
+      dispatchNativeEvents()
+      native.flush()
+    },
+
     nativeSimulateScrollWheel(x: number, y: number, deltaX: number, deltaY: number, elementId?: number) {
       native.flush()
       native.simulateScrollWheel(x, y, deltaX, deltaY, elementId)
@@ -447,6 +460,7 @@ export function createSolidNativeTestRoot(): SolidNativeTestRoot {
         case "nativeSimulateMouseUp": return root.nativeSimulateMouseUp
         case "nativeSimulateMouseMove": return root.nativeSimulateMouseMove
         case "nativeSimulateDrag": return root.nativeSimulateDrag
+        case "nativeSimulatePinch": return root.nativeSimulatePinch
         case "nativeSimulateScrollWheel": return root.nativeSimulateScrollWheel
         case "nativeSimulateFileDragOver": return root.nativeSimulateFileDragOver
         case "nativeSimulateFileDrop": return root.nativeSimulateFileDrop

@@ -119,6 +119,15 @@ describe("automation protocol", () => {
     }
   })
 
+  it("accepts a pinch and rejects an unknown phase", () => {
+    const params = { x: 10, y: 20, scaleDelta: 0.1, touchPhase: "ended" }
+    expect(parseRequest({ id: 1, method: "pinch", params }))
+      .toEqual({ id: 1, method: "pinch", params })
+    expect(() =>
+      parseRequest({ id: 1, method: "pinch", params: { ...params, touchPhase: "paused" } })
+    ).toThrow(AutomationError)
+  })
+
   it("answers an invalid request with an error instead of dropping it", () => {
     const raw = JSON.stringify({ id: 7, method: "click", params: { x: "left" } })
     let error: unknown

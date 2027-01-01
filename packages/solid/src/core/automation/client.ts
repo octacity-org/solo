@@ -21,6 +21,7 @@ import {
   type MethodName,
   type ParamsOf,
   type ResultOf,
+  type TouchPhase,
   type TreeNode,
 } from "./protocol.js"
 
@@ -44,6 +45,13 @@ export interface TestAutomationRenderer {
     toX: number,
     toY: number,
     drop?: boolean,
+    elementId?: number
+  ): void
+  nativeSimulatePinch(
+    x: number,
+    y: number,
+    scaleDelta: number,
+    touchPhase?: TouchPhase,
     elementId?: number
   ): void
   nativeSimulateScrollWheel(
@@ -151,6 +159,16 @@ export class InProcessBackend implements AutomationBackend {
         params.toX,
         params.toY,
         params.drop,
+        params.elementId
+      )
+      return { ok: true as const }
+    },
+    pinch: (params) => {
+      this.renderer.nativeSimulatePinch(
+        params.x,
+        params.y,
+        params.scaleDelta,
+        params.touchPhase,
         params.elementId
       )
       return { ok: true as const }
@@ -559,6 +577,14 @@ export interface LiveAutomationRenderer {
     drop?: boolean,
     elementId?: number
   ): void
+  /** Inject a pinch event; optional like `simulateScrollWheel`. */
+  simulatePinch?(
+    x: number,
+    y: number,
+    scaleDelta: number,
+    touchPhase?: TouchPhase,
+    elementId?: number
+  ): void
   /** Inject a wheel event; supported where the native runtime implements it. */
   simulateScrollWheel?(
     x: number,
@@ -653,6 +679,16 @@ export function liveRendererAsTest(
     nativeSimulateDrag(fromX, fromY, toX, toY, drop, elementId) {
       flush()
       renderer.simulateDrag(fromX, fromY, toX, toY, drop, elementId)
+    },
+    nativeSimulatePinch(x, y, scaleDelta, touchPhase, elementId) {
+      flush()
+      if (!renderer.simulatePinch) {
+        throw new AutomationError(
+          "Unsupported",
+          "pinch is not implemented by this platform's renderer"
+        )
+      }
+      renderer.simulatePinch(x, y, scaleDelta, touchPhase, elementId)
     },
     nativeSimulateScrollWheel(x, y, deltaX, deltaY, elementId) {
       flush()

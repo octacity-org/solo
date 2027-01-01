@@ -89,6 +89,14 @@ export interface SoloIntrinsicProps {
    * unmounting it gives focus back to what had it before.
    */
   trapFocus?: boolean
+  /**
+   * A trackpad pinch over this element. `scaleDelta` is the change in scale
+   * since the previous event: 0.1 is 10% larger, negative is smaller.
+   * `touchPhase` is "started", "moved", "ended" or "cancelled", and `x`/`y`
+   * the pinch's position. Only the innermost listening element under the
+   * pointer gets it.
+   */
+  onPinch?: (event: EventPayload) => void
   onScroll?: (event: EventPayload) => void
   /**
    * A scroll container, `<virtual-list>`, `<data-grid>` or `<textarea>`: where it is scrolled to changed,

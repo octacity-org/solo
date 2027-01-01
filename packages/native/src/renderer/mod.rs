@@ -4506,6 +4506,22 @@ impl SoloRenderer {
         })
     }
 
+    /// Send one trackpad pinch event; matches `TestSoloRenderer::simulate_pinch`.
+    #[napi]
+    pub fn simulate_pinch(
+        &self,
+        x: f64,
+        y: f64,
+        scale_delta: f64,
+        touch_phase: Option<String>,
+        element_id: Option<f64>,
+    ) -> Result<()> {
+        let event = crate::automation::pinch_event(x, y, scale_delta, touch_phase.as_deref())?;
+        self.input_in_window(self.window_of_arg(element_id)?, move |window, cx| {
+            window.dispatch_event(gpui::PlatformInput::Pinch(event), cx);
+        })
+    }
+
     /// Drag a `draggable` element from `(fromX, fromY)` to `(toX, toY)`;
     /// matches `TestSoloRenderer::simulate_drag`.
     #[napi]
@@ -5133,6 +5149,17 @@ tree_mutation_api!(SoloRenderer);
 /// Helper to convert a GPUI Point<Pixels> to (f64, f64).
 pub(crate) fn point_to_xy(p: gpui::Point<gpui::Pixels>) -> (f64, f64) {
     (f64::from(f32::from(p.x)), f64::from(f32::from(p.y)))
+}
+
+/// A GPUI touch phase as the JS `touchPhase` string.
+pub(crate) fn touch_phase_name(phase: gpui::TouchPhase) -> String {
+    match phase {
+        gpui::TouchPhase::Started => "started",
+        gpui::TouchPhase::Moved => "moved",
+        gpui::TouchPhase::Ended => "ended",
+        gpui::TouchPhase::Cancelled => "cancelled",
+    }
+    .to_string()
 }
 
 /// Convert GPUI MouseButton to our u32 encoding: 0=left, 1=middle, 2=right.

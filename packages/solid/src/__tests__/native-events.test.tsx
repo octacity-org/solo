@@ -439,6 +439,99 @@ describeNative("events", () => {
     })
   })
 
+  describe("pinch events", () => {
+    it("reports the scale change, position and phase", () => {
+      const pinches: EventPayload[] = []
+      testRoot.render(() => (
+        <div style={{ width: 200, height: 200 }} onPinch={(e: EventPayload) => pinches.push(e)} />
+      ))
+
+      testRoot.renderer.nativeSimulatePinch(100, 50, 0, "started")
+      testRoot.renderer.nativeSimulatePinch(100, 50, 0.25)
+      testRoot.renderer.nativeSimulatePinch(100, 50, -0.5, "ended")
+
+      expect(pinches.map((e) => [e.eventType, e.scaleDelta, e.touchPhase])).toEqual([
+        ["pinch", 0, "started"],
+        ["pinch", 0.25, "moved"],
+        ["pinch", -0.5, "ended"],
+      ])
+      expect([pinches[1]!.x, pinches[1]!.y]).toEqual([100, 50])
+      expect(pinches[1]!.modifiers).toBeDefined()
+    })
+
+    it("fires over a filled child, and only inside the element", () => {
+      let pinches = 0
+      testRoot.render(() => (
+        <div style={{ width: 200, height: 200 }} onPinch={() => pinches++}>
+          <div style={{ width: 100, height: 100, backgroundColor: "#ff0000" }} />
+        </div>
+      ))
+
+      testRoot.renderer.nativeSimulatePinch(50, 50, 0.1)
+      expect(pinches).toBe(1)
+      testRoot.renderer.nativeSimulatePinch(300, 300, 0.1)
+      expect(pinches).toBe(1)
+    })
+
+    it("goes to the innermost listening element", () => {
+      const seen: string[] = []
+      testRoot.render(() => (
+        <div style={{ width: 200, height: 200 }} onPinch={() => seen.push("outer")}>
+          <div style={{ width: 100, height: 100 }} onPinch={() => seen.push("inner")} />
+        </div>
+      ))
+
+      testRoot.renderer.nativeSimulatePinch(50, 50, 0.1)
+      testRoot.renderer.nativeSimulatePinch(150, 150, 0.1)
+      expect(seen).toEqual(["inner", "outer"])
+    })
+
+    it("fires after a key press, before the mouse moves again", () => {
+      let pinches = 0
+      testRoot.render(() => (
+        <div style={{ width: 200, height: 200 }} onPinch={() => pinches++}>
+          <input testId="field" style={{ width: 100, height: 30 }} />
+        </div>
+      ))
+
+      const field = testRoot.findByType("input")[0]!
+      testRoot.renderer.nativeSimulateKeystrokes(field.id, "a")
+      testRoot.renderer.nativeSimulatePinch(150, 150, 0.1)
+      expect(pinches).toBe(1)
+    })
+
+    it("does not reach an element covered by another", () => {
+      let pinches = 0
+      testRoot.render(() => (
+        <div style={{ width: 200, height: 200 }}>
+          <div style={{ width: 200, height: 200 }} onPinch={() => pinches++} />
+          <div
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: 100,
+              height: 100,
+              backgroundColor: "#ff0000",
+            }}
+          />
+        </div>
+      ))
+
+      testRoot.renderer.nativeSimulatePinch(50, 50, 0.1)
+      expect(pinches).toBe(0)
+      testRoot.renderer.nativeSimulatePinch(150, 150, 0.1)
+      expect(pinches).toBe(1)
+    })
+
+    it("rejects an unknown phase", () => {
+      testRoot.render(() => <div style={{ width: 200, height: 200 }} />)
+      expect(() =>
+        testRoot.renderer.nativeSimulatePinch(50, 50, 0.1, "paused" as "moved")
+      ).toThrow(/paused/)
+    })
+  })
+
   describe("scroll events", () => {
     it("should handle onScroll and receive exact delta values", () => {
       const receivedEvents: EventPayload[] = []
