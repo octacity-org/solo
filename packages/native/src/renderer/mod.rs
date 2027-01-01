@@ -887,6 +887,7 @@ pub(crate) fn ask_to_quit() -> bool {
 #[cfg(target_os = "macos")]
 fn exit_process(code: i32) -> ! {
     crate::context_menu::cancel_all();
+    crate::context_menu::close();
     crate::native_view::with_registry(|registry| registry.destroy_all());
     std::process::exit(code)
 }
@@ -5549,6 +5550,12 @@ fn to_gpui_window_options(
 #[cfg(target_os = "macos")]
 #[napi]
 impl SoloRenderer {
+    /// Start the menu helper ahead of time, so the first menu opens at once.
+    #[napi]
+    pub fn prepare_context_menu(&self) {
+        crate::context_menu::prepare();
+    }
+
     /// Present a lifecycle-managed native menu without blocking the app loop.
     #[napi]
     pub fn show_context_menu(

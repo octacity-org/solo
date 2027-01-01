@@ -10,6 +10,70 @@ const executable = process.env.SOLO_CONTEXT_MENU_HOST ?? fileURLToPath(new URL(
   `../../../native/solo-context-menu.darwin-${process.arch}`, import.meta.url,
 ))
 
+/** Start the helper from a private copy, laid out as the app stages it. */
+function startStaged() {
+  const root = mkdtempSync(join(tmpdir(), "solo-host-wait-"))
+  const directory = mkdtempSync(join(root, "solo-context-menu-"))
+  const staged = join(directory, "solo-context-menu")
+  copyFileSync(executable, staged)
+  const child = spawn(staged, [], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, TMPDIR: root } })
+  const state = { output: "", errors: "" }
+  child.stdout.on("data", (chunk) => { state.output += chunk })
+  child.stderr.on("data", (chunk) => { state.errors += chunk })
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject); child.once("exit", resolve)
+  })
+  void exited.catch(() => {})
+  const watchdog = setTimeout(() => child.kill("SIGKILL"), 8000)
+  const cleanup = async () => {
+    clearTimeout(watchdog)
+    child.kill("SIGKILL")
+    await exited.catch(() => {})
+    rmSync(root, { recursive: true, force: true })
+  }
+  return { child, staged, directory, state, exited, cleanup }
+}
+
+const scriptedMenu = JSON.stringify({ x: 300, y: 400, items: [{ id: "read", label: "Read" }], scripted: true }) + "\n"
+
+describe.skipIf(process.platform !== "darwin")("waiting menu helper", () => {
+  it("opens a menu after waiting and leaves the copy for the next helper", async () => {
+    const { child, staged, state, exited, cleanup } = startStaged()
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      expect(child.exitCode, state.errors).toBeNull()
+      child.stdin.write(scriptedMenu)
+      await expect.poll(() => state.output, { timeout: 5000 }).toContain('"ready":true')
+      child.stdin.write('{"key":"down"}\n{"key":"enter"}\n')
+      expect(await exited, state.errors).toBe(0)
+      expect(state.output.trim().split("\n").at(-1)).toBe('"read"')
+      expect(existsSync(staged)).toBe(true)
+    } finally { await cleanup() }
+  }, 10_000)
+
+  it("leaves the copy in place when its menu is cancelled", async () => {
+    const { child, staged, state, exited, cleanup } = startStaged()
+    try {
+      child.stdin.write(scriptedMenu)
+      await expect.poll(() => state.output, { timeout: 5000 }).toContain('"ready":true')
+      child.stdin.write('{"cancel":true}\n')
+      expect(await exited, state.errors).toBe(0)
+      expect(state.output.trim().split("\n").at(-1)).toBe("null")
+      expect(existsSync(staged)).toBe(true)
+    } finally { await cleanup() }
+  }, 10_000)
+
+  it("exits and removes the copy when the app goes away while it waits", async () => {
+    const { child, directory, state, exited, cleanup } = startStaged()
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      child.stdin.end()
+      expect(await exited, state.errors).toBe(0)
+      expect(existsSync(directory)).toBe(false)
+    } finally { await cleanup() }
+  }, 10_000)
+})
+
 describe.skipIf(process.platform !== "darwin")("native menu tracking", () => {
   // Scripted menus are built but never opened. On-screen menus are
   // system-wide modals that the person at the machine can dismiss or steer.

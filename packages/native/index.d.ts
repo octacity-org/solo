@@ -295,6 +295,8 @@ export declare class SoloRenderer {
   setCustomProp(id: number, key: string, valueJson: string): void
   /** Get a custom prop value from an element. Returns JSON string or null. */
   getCustomProp(id: number, key: string): string | null
+  /** Start the menu helper ahead of time, so the first menu opens at once. */
+  prepareContextMenu(): void
   /** Present a lifecycle-managed native menu without blocking the app loop. */
   showContextMenu(json: string): Promise<string | null>
   cancelContextMenu(requestId: number): void

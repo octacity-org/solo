@@ -80,13 +80,21 @@ AppKit tracks menus synchronously. Solo runs the menu in a small native helper
 process so JavaScript timers, I/O, mutations, and GPUI painting can continue.
 All helper UI operations execute on that process's macOS main thread. The
 helper reads descriptors and automation keys from a private pipe, and returns
-only a selected ID. Closing the parent pipe dismisses the menu, including when
-the application crashes or exits. Normal cancellation releases AppKit objects;
+only a selected ID.
+
+Starting the helper and connecting it to AppKit takes long enough to notice, so
+Solo does it ahead of time. The first `createContextMenu` call starts a helper
+that waits for a menu, and each menu that closes is followed by a new one.
+Create menus during setup rather than inside the click handler, so the first
+one opens without delay too. An app that never creates a menu never starts a
+helper. If no helper is waiting, showing a menu starts one.
+
+Closing the parent pipe dismisses the menu, including when the application
+crashes or exits. Normal cancellation releases AppKit objects;
 the parent has a bounded forced-cleanup fallback if the helper cannot exit.
 Closing the window or quitting cancels every unfinished menu session. Solo
-defers AppKit termination until workers have reaped the helpers and removed
-their temporary copies; JavaScript keeps running during this drain. Updates
-after window closure retain state without trying to repaint the closed window.
+defers AppKit termination until workers have reaped the helpers of open menus;
+JavaScript keeps running during this drain. Updates after window closure retain state without trying to repaint the closed window.
 
 On macOS the existing `@solo/native` build commands also build the matching
 `solo-context-menu.darwin-arm64` or `solo-context-menu.darwin-x64` executable.
@@ -96,17 +104,19 @@ must include the helper in `Contents/Resources` and sign it with the app.
 Bun extracts embedded `.node` files into temporary storage, so including only
 the `.node` binary is insufficient for packaged context menus.
 
-Each menu session copies that helper into a private temporary directory before
-launching it. This avoids an AppKit keyboard-tracking failure in a helper that
-inherits the enclosing `.app` bundle's identity. The copy is removed after the child exits;
-`TMPDIR` selects its disk. If the parent exits first, EOF dismisses the child,
-which removes its own staged executable and empty directory before exiting.
+Solo copies that helper into a private temporary directory and launches the
+copy. This avoids an AppKit keyboard-tracking failure in a helper that inherits
+the enclosing `.app` bundle's identity. One copy serves the whole run, because
+macOS takes much longer to start an executable it has not run before; `TMPDIR`
+selects its disk. Quitting stops the waiting helper and removes the copy. If the
+app crashes, EOF ends its helpers, which remove the copy and its empty directory
+before exiting.
 An independent pipe-disconnection watchdog also exits the helper if AppKit
 tracking does not respond. Cleanup handles macOS temporary-directory aliases
 and never removes the shipped helper.
 
-The helper opens a transient accessory application while its menu tracks; it
-has no Dock icon. Menu labels contain application data, so the helper receives
+The helper is an accessory application with no Dock icon, and becomes active
+only while its menu tracks. Menu labels contain application data, so the helper receives
 no shell commands, paths chosen by menu descriptors, or network instructions.
 
 The existing keyboard automation methods route to the menu while it is open.

@@ -574,7 +574,7 @@ For the smallest app:
 
 Built that way, the counter example is a single 40,215,634-byte (40.2 MB)
 executable. On macOS, an app that uses context menus also ships the
-389,088-byte menu helper next to it; inside an `.app`, it goes in
+405,744-byte menu helper next to it; inside an `.app`, it goes in
 `Contents/Resources`. Linux and Windows menus are drawn in-window and need nothing extra.
 
 ## Automation

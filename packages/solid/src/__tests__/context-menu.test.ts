@@ -6,17 +6,28 @@ import { createContextMenu, setSoloRenderer } from "@solo/solid"
 class MenuRenderer extends MockNativeRenderer {
   requests: Record<string, unknown>[] = []
   cancelled: number[] = []
+  prepared = 0
   complete: (id: string | null) => void = () => {}
   showContextMenu(json: string): Promise<string | null> {
     this.requests.push(JSON.parse(json))
     return new Promise((resolve) => { this.complete = resolve })
   }
   cancelContextMenu(id: number): void { this.cancelled.push(id) }
+  prepareContextMenu(): void { this.prepared++ }
 }
 
 afterEach(() => setSoloRenderer(new MockNativeRenderer()))
 
 describe("native context menu", () => {
+  it("prepares the renderer when a menu is created, before it is shown", () => {
+    const renderer = new MenuRenderer()
+    setSoloRenderer(renderer)
+    const menu = createContextMenu([{ id: "read", label: "Read" }])
+    expect(renderer.prepared).toBe(1)
+    expect(renderer.requests).toEqual([])
+    menu.dispose()
+  })
+
   it("applies staged Solid owner disposal before a queued native completion", async () => {
     const renderer = new MenuRenderer()
     setSoloRenderer(renderer)
