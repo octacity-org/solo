@@ -48,6 +48,7 @@ export function createContextMenu(
   })
   if (!actions.size) throw new TypeError("Context menu must contain an action")
   const renderer = getSoloRenderer()
+  renderer.prepareContextMenu?.()
   let disposed = false
   let cancelPending: (() => void) | undefined
   const controller: ContextMenu = {

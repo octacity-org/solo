@@ -1,5 +1,5 @@
 //! Pointer input for `<div>`: clicks, mouse events, hover and active styles,
-//! the cursor, focus on click and `pointerCapture`.
+//! the cursor, focus on click, `pointerCapture` and trackpad pinches.
 //!
 //! GPUI hit-tests the hitbox each element inserts in prepaint, before its
 //! children's. A filled child blocks the hitboxes inserted before its own
@@ -25,11 +25,11 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, ElementId, FocusHandle, Hitbox, HitboxBehavior,
-    IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Refineable, Stateful, StyleRefinement, Styled, Window,
+    IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
+    Pixels, Point, Refineable, Stateful, StyleRefinement, Styled, Window,
 };
 
-use super::{emit_event_full, mouse_button_to_u32, point_to_xy, EventCallback};
+use super::{emit_event_full, mouse_button_to_u32, point_to_xy, touch_phase_name, EventCallback};
 
 thread_local! {
     /// The mouse event types already delivered during the current dispatch.
@@ -103,6 +103,12 @@ impl Area {
     fn is_hovered(&self, window: &Window) -> bool {
         self.0.iter().any(|hitbox| hitbox.is_hovered(window))
     }
+
+    /// As `is_hovered`, but also true after a key press, when GPUI counts
+    /// nothing as hovered until the mouse moves.
+    fn is_under(&self, position: Point<Pixels>, window: &Window) -> bool {
+        self.0.iter().any(|hitbox| hitbox.is_hovered_at(position, window))
+    }
 }
 
 const DOWN: u8 = 1;
@@ -110,6 +116,7 @@ const UP: u8 = 2;
 const MOVE: u8 = 4;
 const CLICK: u8 = 8;
 const CAPTURE: u8 = 16;
+const PINCH: u8 = 32;
 
 /// Claim event type `bit` for this dispatch. Only the first claimant, the
 /// innermost listening element, gets true.
@@ -133,6 +140,7 @@ pub(crate) struct PointerSpec {
     pub moves: bool,
     pub enter: bool,
     pub leave: bool,
+    pub pinch: bool,
     pub capture: bool,
     pub cursor: bool,
     pub hover: Option<StyleRefinement>,
@@ -152,6 +160,7 @@ impl PointerSpec {
             || self.up
             || self.moves
             || self.capture
+            || self.pinch
             || self.cursor
             || self.tracks_hover()
             || self.active.is_some()
@@ -346,6 +355,27 @@ impl PointerTarget {
                         p.y = Some(y);
                         p.modifiers = Some(event.modifiers.into());
                         p.pressed_button = event.pressed_button.map(mouse_button_to_u32);
+                    });
+                }
+            });
+        }
+
+        if spec.pinch {
+            let spec = spec.clone();
+            let hitbox = hitbox.clone();
+            window.on_mouse_event(move |event: &PinchEvent, phase, window, _cx| {
+                if phase == DispatchPhase::Capture {
+                    release(PINCH);
+                    return;
+                }
+                if hitbox.is_under(event.position, window) && claim(PINCH) {
+                    emit_event_full(&spec.callback, spec.id, "pinch", |p| {
+                        let (x, y) = point_to_xy(event.position);
+                        p.x = Some(x);
+                        p.y = Some(y);
+                        p.scale_delta = Some(f64::from(event.delta));
+                        p.touch_phase = Some(touch_phase_name(event.phase));
+                        p.modifiers = Some(event.modifiers.into());
                     });
                 }
             });

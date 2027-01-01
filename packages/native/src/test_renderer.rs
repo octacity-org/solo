@@ -1568,6 +1568,24 @@ impl TestSoloRenderer {
         })
     }
 
+    /// Simulate one trackpad pinch event at the given position.
+    /// scale_delta is the change in scale: 0.1 is 10% larger.
+    #[napi]
+    pub fn simulate_pinch(
+        &self,
+        x: f64,
+        y: f64,
+        scale_delta: f64,
+        touch_phase: Option<String>,
+        element_id: Option<f64>,
+    ) -> Result<()> {
+        let event = crate::automation::pinch_event(x, y, scale_delta, touch_phase.as_deref())?;
+        with_window(self.window_root_of(element_id)?, |cx, window, _view| {
+            simulate_event(cx, window, event);
+            Ok(())
+        })
+    }
+
     /// Simulate a scroll wheel event at the given position.
     /// delta_x and delta_y are in pixels (negative = scroll up/left).
     #[napi]

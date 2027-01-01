@@ -94,12 +94,35 @@ unsafe extern "C-unwind" fn present_menu(_: *mut CFRunLoopTimer, info: *mut c_vo
     context
         .menu
         .popUpMenuPositioningItem_atLocation_inView(None, context.point, None);
-    context.app.stop(None);
+    stop(context.app);
+}
+
+/// Return from `app.run()`. `stop` takes effect after the next event, so post one.
+fn stop(app: &NSApplication) {
+    app.stop(None);
     let chars = NSString::from_str("");
     if let Some(event) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         NSEventType::KeyUp, CGPoint::new(0.0, 0.0), NSEventModifierFlags::empty(),
         0.0, 0, None, &chars, &chars, false, 0,
-    ) { context.app.postEvent_atStart(&event, true); }
+    ) { app.postEvent_atStart(&event, true); }
+}
+
+unsafe extern "C-unwind" fn request_arrived(_: *mut CFRunLoopTimer, _: *mut c_void) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        stop(&NSApplication::sharedApplication(mtm));
+    }
+}
+
+/// End the main thread's wait for a request. Called from the reader thread.
+fn wake_main_thread() {
+    // SAFETY: the callback takes no context and runs on the main run loop.
+    let timer = unsafe {
+        CFRunLoopTimer::new(None, 0.0, 0.0, 0, 0, Some(request_arrived), std::ptr::null_mut())
+    };
+    if let (Some(timer), Some(run_loop)) = (timer, CFRunLoop::main()) {
+        run_loop.add_timer(Some(&timer), unsafe { kCFRunLoopCommonModes });
+        run_loop.wake_up();
+    }
 }
 
 unsafe extern "C-unwind" fn check_cancel(_: *mut CFRunLoopTimer, info: *mut c_void) {
@@ -150,20 +173,36 @@ unsafe extern "C-unwind" fn check_cancel(_: *mut CFRunLoopTimer, info: *mut c_vo
 }
 
 pub fn run() -> Result<(), String> {
-    let mut input = std::io::stdin().lock();
-    let mut line = String::new();
-    input.read_line(&mut line).map_err(|e| e.to_string())?;
-    let request = parse_request(&line)?;
-    drop(input);
+    // Connecting to AppKit takes most of the time a menu needs to open, so it
+    // happens before the request: the app starts this process ahead of time.
+    let mtm = MainThreadMarker::new().ok_or("Menu helper must run on its main thread")?;
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let main_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(""));
+    app.setMainMenu(Some(&main_menu));
 
     // Parent EOF is also the crash/exit cleanup path. No process-name matching,
     // polling of parent PIDs, or detached orphan menu can survive that EOF.
     let cancelled = Arc::new(AtomicBool::new(false));
     let reader_cancelled = cancelled.clone();
+    let (request_sender, requests) = mpsc::channel();
     let (key_sender, keys) = mpsc::channel();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
+        let mut lines = std::io::stdin().lock().lines();
+        let Some(Ok(request)) = lines.next() else {
+            // The app exited without needing this helper.
+            crate::OWNER_GONE.store(true, Ordering::Release);
+            crate::cleanup_staged_executable();
+            std::process::exit(0);
+        };
+        let _ = request_sender.send(request);
+        wake_main_thread();
+        loop {
+            let Some(Ok(line)) = lines.next() else {
+                crate::OWNER_GONE.store(true, Ordering::Release);
+                break;
+            };
+            // Anything but a key, such as `{"cancel":true}`, dismisses the menu.
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 break;
             };
@@ -185,11 +224,16 @@ pub fn run() -> Result<(), String> {
         std::process::exit(0);
     });
 
-    let mtm = MainThreadMarker::new().ok_or("Menu helper must run on its main thread")?;
-    let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    let main_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(""));
-    app.setMainMenu(Some(&main_menu));
+    // Handle events while waiting, so macOS sees a responsive process and a
+    // logout can quit it.
+    let request = loop {
+        app.run();
+        match requests.try_recv() {
+            Ok(line) => break parse_request(&line)?,
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => return Err("No menu request".into()),
+        }
+    };
     // A scripted menu never opens, so it leaves the frontmost app alone.
     if !request.scripted {
         #[allow(deprecated)]

@@ -1,11 +1,13 @@
 //! Native menus track in a small AppKit helper so neither JS nor GPUI is
 //! suspended inside NSMenu's modal loop. Each session owns one child process.
+//! Starting one takes long enough to notice, so the next helper is started
+//! ahead of time and waits for its menu.
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::{c_void, CStr};
 use std::io::{Read, Write};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -64,14 +66,102 @@ pub(crate) fn has_pending_cleanup() -> bool {
     })
 }
 
+/// The app's private copy of the helper, and the helper waiting for a menu.
+struct Helpers {
+    copy: Option<tempfile::TempDir>,
+    waiting: Option<Child>,
+    /// The app is exiting: start nothing more.
+    closed: bool,
+}
+
+static HELPERS: Mutex<Helpers> = Mutex::new(Helpers {
+    copy: None,
+    waiting: None,
+    closed: false,
+});
+
+impl Helpers {
+    fn start(&mut self, helper: &Path) -> Result<Child> {
+        if self.closed {
+            return Err(Error::from_reason("Application is quitting"));
+        }
+        let executable = self.executable(helper)?;
+        Command::new(&executable)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| Error::from_reason(format!("Cannot start native menu helper: {e}")))
+    }
+
+    /// AppKit keyboard tracking differs when this executable inherits an
+    /// enclosing .app's bundle identity. Launch an exact private copy outside
+    /// the bundle. One copy serves the whole run, because macOS is slow to
+    /// start an executable it has not run before. TempDir is mode 0700;
+    /// TMPDIR controls placement (including external disks).
+    fn executable(&mut self, helper: &Path) -> Result<PathBuf> {
+        if let Some(copy) = &self.copy {
+            let executable = copy.path().join("solo-context-menu");
+            // macOS deletes old temporary files even while the app runs.
+            if executable.is_file() {
+                return Ok(executable);
+            }
+        }
+        let directory = tempfile::Builder::new()
+            .prefix("solo-context-menu-")
+            .tempdir()
+            .map_err(|e| {
+                Error::from_reason(format!("Cannot create private menu directory: {e}"))
+            })?;
+        let executable = directory.path().join("solo-context-menu");
+        std::fs::copy(helper, &executable)
+            .map_err(|e| Error::from_reason(format!("Cannot prepare menu helper: {e}")))?;
+        self.copy = Some(directory);
+        Ok(executable)
+    }
+
+    fn take_waiting(&mut self) -> Option<Child> {
+        let mut child = self.waiting.take()?;
+        // It may have quit on its own, for example during a cancelled logout.
+        matches!(child.try_wait(), Ok(None)).then_some(child)
+    }
+}
+
+/// Start a helper that waits for the next menu, unless one already does.
+/// Returns at once; a failure is reported when a menu is opened.
+pub(crate) fn prepare() {
+    std::thread::spawn(|| {
+        let Ok(helper) = helper_path() else { return };
+        let mut helpers = HELPERS.lock().unwrap();
+        helpers.waiting = helpers.take_waiting().or_else(|| helpers.start(&helper).ok());
+    });
+}
+
+/// The app is exiting: stop the waiting helper and delete the private copy.
+/// After a crash, the helper sees its pipe close and does both itself.
+pub(crate) fn close() {
+    let mut helpers = HELPERS.lock().unwrap();
+    helpers.closed = true;
+    if let Some(mut child) = helpers.waiting.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    helpers.copy = None;
+}
+
 struct Completion<'a>(&'a Session);
 
 impl Drop for Completion<'_> {
     fn drop(&mut self) {
         self.0.completed.store(true, Ordering::Release);
         // Retry a quit that was deferred until menu helpers finished.
+        // Otherwise have a helper ready for the next menu.
         if crate::renderer::worker_main::enabled() {
             let _ = crate::renderer::on_main_async(|| {
+                if !crate::macos_shutdown::is_quitting() {
+                    prepare();
+                    return;
+                }
                 if let Err(error) = crate::macos_shutdown::poll() {
                     log::error!("Deferred quit failed: {error}");
                 }
@@ -309,31 +399,19 @@ impl Task for ContextMenuTask {
     type JsValue = Option<String>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        // Declared first, dropped last: completion includes child reap AND
-        // TempDir destruction, including every early-return/error path.
+        // Declared first, dropped last: completion includes child reap,
+        // including every early-return/error path.
         let _completion = Completion(&self.session);
         if self.session.cancelled.load(Ordering::Acquire) {
             return Ok(None);
         }
-        // AppKit keyboard tracking differs when this executable inherits an
-        // enclosing .app's bundle identity. Launch an exact private copy outside
-        // the bundle. TempDir is mode 0700 and removes the copy after child reap;
-        // TMPDIR controls placement (including external disks).
-        let directory = tempfile::Builder::new()
-            .prefix("solo-context-menu-")
-            .tempdir()
-            .map_err(|e| {
-                Error::from_reason(format!("Cannot create private menu directory: {e}"))
-            })?;
-        let executable = directory.path().join("solo-context-menu");
-        std::fs::copy(&self.helper, &executable)
-            .map_err(|e| Error::from_reason(format!("Cannot prepare menu helper: {e}")))?;
-        let mut child = Command::new(&executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| Error::from_reason(format!("Cannot start native menu helper: {e}")))?;
+        let mut child = {
+            let mut helpers = HELPERS.lock().unwrap();
+            match helpers.take_waiting() {
+                Some(child) => child,
+                None => helpers.start(&self.helper)?,
+            }
+        };
         let write_result = child
             .stdin
             .as_mut()
@@ -349,7 +427,11 @@ impl Task for ContextMenuTask {
         let mut cancellation_started = None;
         let status = loop {
             if self.session.cancelled.load(Ordering::Acquire) && cancellation_started.is_none() {
-                child.stdin.take(); // EOF lets AppKit dismiss and release normally.
+                // Lets AppKit dismiss and release normally. The pipe stays open:
+                // closing it means the app is gone, and deletes the shared copy.
+                if let Some(input) = child.stdin.as_mut() {
+                    let _ = writeln!(input, "{{\"cancel\":true}}");
+                }
                 cancellation_started = Some(Instant::now());
             }
             if cancellation_started

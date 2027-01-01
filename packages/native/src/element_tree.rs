@@ -69,9 +69,13 @@ pub struct EventPayload {
     /// Populated for: scroll.
     pub precise: Option<bool>,
 
-    /// Touch phase for scroll: "started", "moved", "ended".
-    /// Populated for: scroll (trackpad gestures).
+    /// Gesture phase: "started", "moved", "ended" or "cancelled".
+    /// Populated for: scroll (trackpad gestures), pinch.
     pub touch_phase: Option<String>,
+
+    /// Change in scale since the gesture's previous event: 0.1 is 10% larger,
+    /// negative is smaller. Populated for: pinch.
+    pub scale_delta: Option<f64>,
 
     /// The painted offset, in pixels from the start of the content.
     /// Populated for: scrollChange.
@@ -231,6 +235,7 @@ impl Default for EventPayload {
             delta_y: None,
             precise: None,
             touch_phase: None,
+            scale_delta: None,
             scroll_x: None,
             scroll_y: None,
             max_scroll_x: None,

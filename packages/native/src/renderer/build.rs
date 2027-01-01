@@ -492,8 +492,8 @@ pub(crate) fn build_div(
                 });
             }
 
-            // mouseDown, mouseUp, mouseMove, mouseEnter and mouseLeave are
-            // the pointer target's.
+            // mouseDown, mouseUp, mouseMove, mouseEnter, mouseLeave and pinch
+            // are the pointer target's.
 
             // ── Mouse down outside ───────────────────────────────
             // Fires when the user clicks OUTSIDE this element.
@@ -527,12 +527,7 @@ pub(crate) fn build_div(
                         p.delta_x = Some(f64::from(f32::from(pixel_delta.x)));
                         p.delta_y = Some(f64::from(f32::from(pixel_delta.y)));
 
-                        p.touch_phase = Some(match scroll_event.touch_phase {
-                            gpui::TouchPhase::Started => "started".to_string(),
-                            gpui::TouchPhase::Moved => "moved".to_string(),
-                            gpui::TouchPhase::Ended => "ended".to_string(),
-                            gpui::TouchPhase::Cancelled => "cancelled".to_string(),
-                        });
+                        p.touch_phase = Some(touch_phase_name(scroll_event.touch_phase));
                     });
                 });
             }
@@ -622,6 +617,7 @@ pub(crate) fn build_div(
         moves: listens("mouseMove"),
         enter: listens("mouseEnter"),
         leave: listens("mouseLeave"),
+        pinch: listens("pinch"),
         capture: element.custom_props.get("pointerCapture").and_then(|v| v.as_bool()) == Some(true),
         cursor: style.is_some_and(|style| style.cursor.is_some()),
         hover: style

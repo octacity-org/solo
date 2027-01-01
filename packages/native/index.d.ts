@@ -239,6 +239,8 @@ export declare class SoloRenderer {
   simulateMouseUp(x: number, y: number, button?: number | undefined | null, elementId?: number | undefined | null): void
   simulateMouseMove(x: number, y: number, pressedButton?: number | undefined | null, elementId?: number | undefined | null): void
   simulateScrollWheel(x: number, y: number, deltaX: number, deltaY: number, elementId?: number | undefined | null): void
+  /** Send one trackpad pinch event; matches `TestSoloRenderer::simulate_pinch`. */
+  simulatePinch(x: number, y: number, scaleDelta: number, touchPhase?: string | undefined | null, elementId?: number | undefined | null): void
   /**
    * Drag a `draggable` element from `(fromX, fromY)` to `(toX, toY)`;
    * matches `TestSoloRenderer::simulate_drag`.
@@ -293,6 +295,8 @@ export declare class SoloRenderer {
   setCustomProp(id: number, key: string, valueJson: string): void
   /** Get a custom prop value from an element. Returns JSON string or null. */
   getCustomProp(id: number, key: string): string | null
+  /** Start the menu helper ahead of time, so the first menu opens at once. */
+  prepareContextMenu(): void
   /** Present a lifecycle-managed native menu without blocking the app loop. */
   showContextMenu(json: string): Promise<string | null>
   cancelContextMenu(requestId: number): void
@@ -503,6 +507,11 @@ export declare class TestSoloRenderer {
    * Button: 0=left, 1=middle, 2=right. Defaults to left (0).
    */
   simulateMouseUp(x: number, y: number, button?: number | undefined | null, elementId?: number | undefined | null): void
+  /**
+   * Simulate one trackpad pinch event at the given position.
+   * scale_delta is the change in scale: 0.1 is 10% larger.
+   */
+  simulatePinch(x: number, y: number, scaleDelta: number, touchPhase?: string | undefined | null, elementId?: number | undefined | null): void
   /**
    * Simulate a scroll wheel event at the given position.
    * delta_x and delta_y are in pixels (negative = scroll up/left).
@@ -736,10 +745,15 @@ export interface EventPayload {
    */
   precise?: boolean
   /**
-   * Touch phase for scroll: "started", "moved", "ended".
-   * Populated for: scroll (trackpad gestures).
+   * Gesture phase: "started", "moved", "ended" or "cancelled".
+   * Populated for: scroll (trackpad gestures), pinch.
    */
   touchPhase?: string
+  /**
+   * Change in scale since the gesture's previous event: 0.1 is 10% larger,
+   * negative is smaller. Populated for: pinch.
+   */
+  scaleDelta?: number
   /**
    * The painted offset, in pixels from the start of the content.
    * Populated for: scrollChange.

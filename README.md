@@ -339,6 +339,13 @@ available to your own components too:
   pointer. A filled element blocks the pointer only for what it is painted
   over outside its own subtree; give such an overlay
   `pointerEvents: "none"` to let the pointer through.
+- `onPinch` reports a trackpad pinch to the innermost element under the
+  pointer that listens for it. `scaleDelta` is the change since the previous
+  event (0.1 is 10% larger, negative is smaller), so multiply a zoom level by
+  `1 + event.scaleDelta` on each one; `x` and `y` are where to zoom around.
+  Apply changes as they arrive: a pinch the system interrupts may never
+  report `touchPhase: "ended"`. Solo reports the gesture and scales nothing
+  itself.
 
 **Motion.** The `motion` prop animates an element's style natively, every
 frame, without running JavaScript:
@@ -567,7 +574,7 @@ For the smallest app:
 
 Built that way, the counter example is a single 40,215,634-byte (40.2 MB)
 executable. On macOS, an app that uses context menus also ships the
-389,088-byte menu helper next to it; inside an `.app`, it goes in
+405,744-byte menu helper next to it; inside an `.app`, it goes in
 `Contents/Resources`. Linux and Windows menus are drawn in-window and need nothing extra.
 
 ## Automation

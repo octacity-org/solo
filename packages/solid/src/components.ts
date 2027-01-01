@@ -24,6 +24,14 @@ export interface ViewProps {
   onMouseEnter?: (event: EventPayload) => void
   onMouseLeave?: (event: EventPayload) => void
   /**
+   * A trackpad pinch over the view. `scaleDelta` is the change in scale
+   * since the previous event: 0.1 is 10% larger, negative is smaller.
+   * `touchPhase` is "started", "moved", "ended" or "cancelled", and `x`/`y`
+   * the pinch's position. Only the innermost listening element under the
+   * pointer gets it.
+   */
+  onPinch?: (event: EventPayload) => void
+  /**
    * After a left-button press on this element, its `onMouseMove` and
    * `onMouseUp` keep firing wherever the pointer goes, even outside the
    * window, until the button is released. For sliders, splitters and other

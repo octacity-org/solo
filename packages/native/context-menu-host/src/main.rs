@@ -22,8 +22,16 @@ fn main() {
     }
 }
 
+/// Set when the parent's pipe closed: the app is gone, so nothing else will
+/// remove the staged copy. While the app runs, later helpers start from it.
+#[cfg(target_os = "macos")]
+static OWNER_GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(target_os = "macos")]
 fn cleanup_staged_executable() {
+    if !OWNER_GONE.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     // The parent may have exited before its TempDir destructor could run.
     // Remove only this running image in the private staging layout, then its
     // empty directory. Never recursively remove a path or touch shipped files.

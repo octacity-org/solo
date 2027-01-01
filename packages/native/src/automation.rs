@@ -18,7 +18,7 @@ use gpui::{canvas, px, Bounds, IntoElement, Pixels, Styled, Window, WindowId};
 #[cfg(feature = "automation")]
 use gpui::{
     point, App, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -422,6 +422,31 @@ pub fn dispatch_scroll_wheel(
         .to_platform_input(),
         cx,
     );
+}
+
+/// A trackpad pinch event at `(x, y)`; the phase defaults to "moved".
+#[cfg(feature = "automation")]
+pub fn pinch_event(
+    x: f64,
+    y: f64,
+    scale_delta: f64,
+    touch_phase: Option<&str>,
+) -> napi::Result<PinchEvent> {
+    let phase = match touch_phase {
+        Some("started") => TouchPhase::Started,
+        None | Some("moved") => TouchPhase::Moved,
+        Some("ended") => TouchPhase::Ended,
+        Some("cancelled") => TouchPhase::Cancelled,
+        Some(other) => {
+            return Err(napi::Error::from_reason(format!("Unknown touch phase \"{other}\"")))
+        }
+    };
+    Ok(PinchEvent {
+        position: point(px(x as f32), px(y as f32)),
+        delta: scale_delta as f32,
+        modifiers: Modifiers::default(),
+        phase,
+    })
 }
 
 #[cfg(feature = "automation")]

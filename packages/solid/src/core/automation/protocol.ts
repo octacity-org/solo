@@ -44,6 +44,10 @@ const pointSchema = v.object({
 
 const buttonSchema = v.number().int().min(0).max(2).optional()
 
+const touchPhaseSchema = v.enum(["started", "moved", "ended", "cancelled"])
+
+export type TouchPhase = Infer<typeof touchPhaseSchema>
+
 export const boundsSchema = v.object({
   x: v.number(),
   y: v.number(),
@@ -131,6 +135,14 @@ export const methods = {
       /** Release over the target; false leaves the drag hovering there. */
       drop: v.boolean().optional(),
       elementId: v.number().optional(),
+    }),
+    result: okSchema,
+  },
+  /** One trackpad pinch event; the phase defaults to "moved". */
+  pinch: {
+    params: pointSchema.extend({
+      scaleDelta: v.number(),
+      touchPhase: touchPhaseSchema.optional(),
     }),
     result: okSchema,
   },

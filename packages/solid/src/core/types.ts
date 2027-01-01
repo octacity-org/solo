@@ -305,6 +305,8 @@ export interface NativeRenderer {
   selectFiles?(optionsJson: string): Promise<string[] | null>
   /** Show a native alert; resolves to the clicked button's index. */
   showAlert?(optionsJson: string, windowId?: number): Promise<number>
+  /** Get ready for a context menu, so that showing one is quick (macOS). */
+  prepareContextMenu?(): void
   /** Native context menu session; null is normal cancellation. */
   showContextMenu?(optionsJson: string): Promise<string | null>
   cancelContextMenu?(requestId: number): void

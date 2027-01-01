@@ -887,6 +887,7 @@ pub(crate) fn ask_to_quit() -> bool {
 #[cfg(target_os = "macos")]
 fn exit_process(code: i32) -> ! {
     crate::context_menu::cancel_all();
+    crate::context_menu::close();
     crate::native_view::with_registry(|registry| registry.destroy_all());
     std::process::exit(code)
 }
@@ -4506,6 +4507,22 @@ impl SoloRenderer {
         })
     }
 
+    /// Send one trackpad pinch event; matches `TestSoloRenderer::simulate_pinch`.
+    #[napi]
+    pub fn simulate_pinch(
+        &self,
+        x: f64,
+        y: f64,
+        scale_delta: f64,
+        touch_phase: Option<String>,
+        element_id: Option<f64>,
+    ) -> Result<()> {
+        let event = crate::automation::pinch_event(x, y, scale_delta, touch_phase.as_deref())?;
+        self.input_in_window(self.window_of_arg(element_id)?, move |window, cx| {
+            window.dispatch_event(gpui::PlatformInput::Pinch(event), cx);
+        })
+    }
+
     /// Drag a `draggable` element from `(fromX, fromY)` to `(toX, toY)`;
     /// matches `TestSoloRenderer::simulate_drag`.
     #[napi]
@@ -5135,6 +5152,17 @@ pub(crate) fn point_to_xy(p: gpui::Point<gpui::Pixels>) -> (f64, f64) {
     (f64::from(f32::from(p.x)), f64::from(f32::from(p.y)))
 }
 
+/// A GPUI touch phase as the JS `touchPhase` string.
+pub(crate) fn touch_phase_name(phase: gpui::TouchPhase) -> String {
+    match phase {
+        gpui::TouchPhase::Started => "started",
+        gpui::TouchPhase::Moved => "moved",
+        gpui::TouchPhase::Ended => "ended",
+        gpui::TouchPhase::Cancelled => "cancelled",
+    }
+    .to_string()
+}
+
 /// Convert GPUI MouseButton to our u32 encoding: 0=left, 1=middle, 2=right.
 pub(crate) fn mouse_button_to_u32(button: gpui::MouseButton) -> u32 {
     match button {
@@ -5522,6 +5550,12 @@ fn to_gpui_window_options(
 #[cfg(target_os = "macos")]
 #[napi]
 impl SoloRenderer {
+    /// Start the menu helper ahead of time, so the first menu opens at once.
+    #[napi]
+    pub fn prepare_context_menu(&self) {
+        crate::context_menu::prepare();
+    }
+
     /// Present a lifecycle-managed native menu without blocking the app loop.
     #[napi]
     pub fn show_context_menu(
