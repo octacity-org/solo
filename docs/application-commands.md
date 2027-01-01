@@ -37,8 +37,8 @@ just as for a button callback.
 - `label` is the native menu label. `menu` is an optional top-level menu name.
   Linux and Windows have no global menu bar, so `menu` only groups commands for
   macOS; the shortcut remains the way to reach a command there.
-- `shortcut` is optional. This is an application command, not a system-wide
-  hotkey that runs while another application is active.
+- `shortcut` is optional. It works only while your application is active; for
+  one that always works, see [global shortcuts](global-shortcuts.md).
 - `enabled` defaults to `true`; pass a boolean accessor to update it reactively.
   It controls both shortcut dispatch and the menu item's enabled state.
 - All other options are fixed for the registration. Dispose and register again

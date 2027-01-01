@@ -161,6 +161,11 @@ export declare class SoloRenderer {
    */
   setApplicationCommands(json: string): void
   /**
+   * Replace the system-wide shortcuts. A shortcut the system refuses is
+   * reported later by an element-0 `globalShortcutError` event.
+   */
+  setGlobalShortcuts(json: string): void
+  /**
    * Replace the macOS status-item presentation, or restore the initial
    * icon, tooltip, and built-in Open/Quit menu when passed null.
    */
@@ -402,6 +407,11 @@ export declare class TestSoloRenderer {
   /** JSON array of the trees of the windows opened with `openWindow`. */
   getWindowAutomationTrees(): string
   setApplicationCommands(json: string): void
+  /**
+   * Validates the shortcuts without taking keys from the machine running
+   * the tests.
+   */
+  setGlobalShortcuts(json: string): void
   setMenuBar(json?: string | undefined | null): void
   selectFiles(optionsJson: string): Promise<Array<string> | null>
   selectSavePath(optionsJson: string): Promise<string | null>
@@ -631,6 +641,9 @@ export interface CellRangePayload {
   headRow: number
   headColumn: number
 }
+
+/** Throws, saying why, when this copy of the app cannot be replaced. */
+export declare function checkUpdateTarget(): void
 
 /** An encoded image, as the clipboard holds it. */
 export interface ClipboardImage {
@@ -892,6 +905,9 @@ export declare function hideApplication(): void
 /** Hide every other application, as Hide Others does (macOS). */
 export declare function hideOtherApplications(): void
 
+/** Replace the app with the one `stageUpdate` unpacked, quit and open it. */
+export declare function installUpdate(staged: string): void
+
 /** The keyboard layout (input source) currently selected. */
 export interface KeyboardLayout {
   /** Unique identifier, such as `com.apple.keylayout.US`. */
@@ -1043,6 +1059,12 @@ export declare function showAllApplications(): void
  * permission; once denied, nothing is shown.
  */
 export declare function showNotification(options: NotificationOptions): void
+
+/**
+ * Unpack a verified update beside the app. Resolves the unpacked app's path,
+ * for `installUpdate`.
+ */
+export declare function stageUpdate(archive: Uint8Array, entry: string): Promise<string>
 
 /** A caret's position and height in window coordinates (pixels). */
 export interface TextCaretPayload {

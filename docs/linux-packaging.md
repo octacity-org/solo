@@ -9,7 +9,8 @@ single server-bundle entry and the addon loads in-process.
 The quickest way to produce a tarball containing the compiled executable,
 `.desktop` entry and optional icon is `solo package` (configured from the
 `solo` block in `package.json`), which writes
-`dist/<slug>-<version>-linux-<arch>.tar.gz`.
+`dist/<slug>-<version>-linux-<arch>.tar.gz`. It can also write
+[signed app updates](updates.md).
 
 To build the executable by hand:
 

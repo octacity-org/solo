@@ -105,6 +105,20 @@ supported on macOS. Compile both files with `bun build --compile`.
   build. Events sent to a terminated Worker's callback are dropped safely
   (Bun finalizes its threadsafe functions).
 
+## App updates and global shortcuts
+
+Guides and designs: `docs/updates.md`, `docs/global-shortcuts.md`.
+
+- `update-feed.ts` is shared by the shipped app and `solo package`, so it must
+  not import Node modules; signing lives in `update-sign.ts`. Nothing in the
+  feed is used before its signature is checked.
+- An update replaces the whole `.app` on macOS and the executable on Linux.
+  After a Linux replacement `current_exe()` names a deleted file, so restart
+  through `application::restart(Some(path))`.
+- Global shortcuts are Carbon hot keys on the main thread (macOS) and the XDG
+  portal on its own thread (Linux). `TestSoloRenderer` only validates them, so
+  tests never take keys from the machine.
+
 ## Multiple windows
 
 One renderer, one `RetainedTree` and one id space serve every window.

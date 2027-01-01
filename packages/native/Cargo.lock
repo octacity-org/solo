@@ -5588,6 +5588,7 @@ name = "solo-native"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "async-channel 1.9.0",
  "block2 0.6.2",
  "core-graphics",

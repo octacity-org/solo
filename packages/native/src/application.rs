@@ -67,6 +67,8 @@ pub(crate) fn observe(cx: &mut gpui::App) {
     })
     .detach();
     cx.on_keyboard_layout_change(|cx| {
+        #[cfg(target_os = "macos")]
+        crate::global_shortcuts::layout_changed();
         let KeyboardLayout { id, name } = keyboard_layout(cx);
         let value = serde_json::json!({ "id": id, "name": name }).to_string();
         crate::renderer::emit_event_full(
@@ -255,7 +257,7 @@ pub fn should_auto_hide_scrollbars() -> Result<bool> {
 /// Whether `path` is a compiled Solo app rather than the `bun` or `node`
 /// runtime executing a script.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn is_compiled_app(path: &std::path::Path) -> bool {
+pub(crate) fn is_compiled_app(path: &std::path::Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| !matches!(stem, "bun" | "node" | "nodejs"))
@@ -266,8 +268,16 @@ fn is_compiled_app(path: &std::path::Path) -> bool {
 /// executable is `bun` itself, which would reopen without the app.
 #[napi]
 pub fn restart_application() -> Result<()> {
+    restart(None)
+}
+
+/// Restart, after an update with the path of the app it replaced: Linux then
+/// reports the running executable as deleted. macOS reopens the bundle's path
+/// either way.
+pub(crate) fn restart(replaced: Option<std::path::PathBuf>) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
+        let _ = replaced;
         if !crate::renderer::worker_main::must_forward() {
             return Err(Error::from_reason("restartApplication needs a running Solo app"));
         }
@@ -288,7 +298,7 @@ pub fn restart_application() -> Result<()> {
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        crate::renderer::with_ui_app("restartApplication", |cx| {
+        crate::renderer::with_ui_app("restartApplication", move |cx| {
             let executable = std::env::current_exe().map_err(|error| {
                 Error::from_reason(format!("Unable to determine the running executable: {error}"))
             })?;
@@ -297,12 +307,16 @@ pub fn restart_application() -> Result<()> {
                     "restartApplication works only in a compiled app binary, not under bun or node",
                 ));
             }
+            if let Some(path) = replaced {
+                cx.set_restart_path(path);
+            }
             cx.restart();
             Ok(())
         })?
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "freebsd")))]
     {
+        let _ = replaced;
         Err(Error::from_reason(
             "Restarting is not supported on this operating system",
         ))

@@ -13,6 +13,7 @@ mod dock;
 mod element_tree;
 mod file_dialogs;
 mod font_family;
+mod global_shortcuts;
 #[cfg(target_os = "macos")]
 mod context_menu;
 #[cfg(all(not(target_os = "macos"), ui_thread))]
@@ -37,6 +38,7 @@ mod system_appearance;
 mod syntax;
 mod text;
 mod theme;
+mod updates;
 
 #[cfg(all(feature = "test-support", any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 mod test_renderer;
